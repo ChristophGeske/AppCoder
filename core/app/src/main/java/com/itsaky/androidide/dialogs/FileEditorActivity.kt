@@ -49,6 +49,7 @@ class FileEditorActivity : AppCompatActivity() {
         private const val MENU_ONBOARDING_ID = 9002
 
         const val EXTRA_FOCUS_PASTE_STEP = "focus_paste_step"
+        const val EXTRA_AWAITING_ERROR_FIX = "awaiting_error_fix"
         const val EXTRA_PROJECTS_BASE_DIR = "projects_base_dir"
         const val RESULT_EXTRA_PROJECT_PATH = "project_path_result"
         const val EXTRA_APP_NAME = "app_name_result"
@@ -83,6 +84,7 @@ class FileEditorActivity : AppCompatActivity() {
     private lateinit var btnDismissInstructionBanner: Button
     private lateinit var btnPhaseBack: Button
 
+    private lateinit var btnHubOpenBuildMenu: Button
     private lateinit var btnHubOpenError: Button
     private lateinit var btnDescribeToPaste: Button
     private lateinit var btnErrorToPaste: Button
@@ -248,6 +250,7 @@ class FileEditorActivity : AppCompatActivity() {
         btnDismissInstructionBanner = findViewById(R.id.btn_dismiss_instruction_banner)
         btnPhaseBack = findViewById(R.id.btn_phase_back)
 
+        btnHubOpenBuildMenu = findViewById(R.id.btn_hub_open_build_menu)
         btnHubOpenError = findViewById(R.id.btn_hub_open_error)
         btnDescribeToPaste = findViewById(R.id.btn_describe_to_paste)
         btnErrorToPaste = findViewById(R.id.btn_error_to_paste)
@@ -294,6 +297,8 @@ class FileEditorActivity : AppCompatActivity() {
             phaseDescribe = findViewById(R.id.phase_describe),
             phasePaste = findViewById(R.id.phase_paste),
             phaseFixError = findViewById(R.id.phase_fix_error),
+            browserPasteCard = findViewById(R.id.browser_paste_card),
+            pastedResponseLayout = findViewById(R.id.pasted_response_layout),
             tvPasteStepTitle = findViewById(R.id.tv_paste_step_title),
             etErrorOutput = etErrorOutput,
             onPhaseChanged = { updatePrimaryActionState() }
@@ -338,6 +343,7 @@ class FileEditorActivity : AppCompatActivity() {
             etPastedResponse = etPastedResponse,
             btnPasteResponse = findViewById(R.id.btn_paste_response),
             btnClearPastedResponse = findViewById(R.id.btn_clear_pasted_response),
+            btnRestorePreviousPaste = findViewById(R.id.btn_restore_previous_paste),
             batchContinuationBox = findViewById(R.id.batch_continuation_box),
             tvBatchStatus = findViewById(R.id.tv_batch_status),
             btnBatchPrev = findViewById(R.id.btn_batch_prev),
@@ -408,7 +414,10 @@ class FileEditorActivity : AppCompatActivity() {
         btnDismissInstructionBanner.setOnClickListener { hideInstructionBanner() }
         btnPhaseBack.setOnClickListener { spotlight.navigateBack() }
 
-
+        btnHubOpenBuildMenu.setOnClickListener {
+            val appName = projectController.getResolvedAppName()
+            viewModel.openProjectInEditorOnly(appName)
+        }
         btnHubOpenError.setOnClickListener { spotlight.apply(SpotlightStep.FIX_ERROR) }
         btnDescribeToPaste.setOnClickListener { spotlight.apply(SpotlightStep.PASTE_OUTPUT) }
         btnErrorToPaste.setOnClickListener { spotlight.apply(SpotlightStep.PASTE_OUTPUT) }
@@ -518,6 +527,8 @@ class FileEditorActivity : AppCompatActivity() {
         btnDescribeToPaste.visibility = if (isBrowser) View.VISIBLE else View.GONE
         btnErrorToPaste.visibility = if (isBrowser) View.VISIBLE else View.GONE
         btnHubOpenError.visibility = if (hasError) View.VISIBLE else View.GONE
+        btnHubOpenBuildMenu.visibility = if (!isLoading && projectController.doesActiveProjectExistOnDisk()) View.VISIBLE else View.GONE
+        browserFlowController.updatePasteErrorFixUi()
 
         val showBuildExisting = isModifying && !isLoading && !projectController.isInModificationDraftMode && !batchesPending && verKey.startsWith("_v")
         buildAndRunExistingButton.visibility = if (showBuildExisting) View.VISIBLE else View.GONE
@@ -617,8 +628,9 @@ class FileEditorActivity : AppCompatActivity() {
                         primaryActionButton.setOnClickListener { browserFlowController.triggerCopyNextBatch() }
                     }
                     else -> {
+                        val awaitingFix = settings.isAwaitingErrorFix(projectController.activeAppKey, projectController.activeVersionKey)
                         stylePrimaryButton(isDanger = false, enabled = false)
-                        primaryActionButton.text = "Paste AI Output Above to Build"
+                        primaryActionButton.text = if (awaitingFix) "Paste AI Error Fix Above to Build" else "Paste AI Output Above to Build"
                         primaryActionButton.setOnClickListener(null)
                     }
                 }

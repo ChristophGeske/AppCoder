@@ -695,6 +695,10 @@ class FileEditorViewModel(application: Application) : AndroidViewModel(applicati
                                 appendToLogBridge("⚠️ $warnMsg\n")
                             }
 
+                            if (writeOk > 0 || delOk > 0) {
+                                runCatching { File(projectDir, ".appcoder_needs_snapshot").writeText("browser") }
+                            }
+
                             if (mods.hasMore) {
                                 val updatedOutputs = (prevBatch?.batchOutputs ?: emptyList()) + rawResponse
                                 val nextState = BrowserBatchState(
@@ -992,6 +996,11 @@ class FileEditorViewModel(application: Application) : AndroidViewModel(applicati
             }
             val projectDir = File(baseDir, appName)
             if (projectDir.exists() && projectDir.isDirectory) {
+                // Rebuilding an existing verified version without edits must NOT create a new _vN snapshot
+                File(projectDir, ".appcoder_needs_snapshot").delete()
+                if (isSpecificVersion) {
+                    runCatching { File(projectDir, ".version_source").writeText(selectedVersion!!) }
+                }
                 ProjectFileUtils.configureDevBridgeInProject(
                     projectDir = projectDir,
                     projectName = appName,
@@ -1054,6 +1063,35 @@ class FileEditorViewModel(application: Application) : AndroidViewModel(applicati
                 } catch (e: Exception) {
                     handleViewModelError("Failed to start shareable APK build: ${e.message}", e)
                 }
+            }
+        }
+    }
+
+    /**
+     * Opens an existing project directly in the Build / IDE menu WITHOUT re-applying LLM code
+     * and WITHOUT triggering an automatic build, preserving any manual edits on disk.
+     */
+    fun openProjectInEditorOnly(appName: String) {
+        val baseDir = projectsBaseDir ?: Environment.PROJECTS_DIR
+        val projectDir = File(baseDir, appName.trim())
+        if (appName.isBlank() || !projectDir.exists() || !projectDir.isDirectory) {
+            handleViewModelError("Project folder '$appName' does not exist on disk yet.", null)
+            return
+        }
+        runOnMainThread {
+            try {
+                com.itsaky.androidide.projects.IProjectManager.getInstance().openProject(projectDir)
+                val appCtx = getApplication<Application>().applicationContext
+                val intent = android.content.Intent(
+                    appCtx,
+                    com.itsaky.androidide.activities.editor.EditorActivityKt::class.java
+                ).apply {
+                    putExtra(com.itsaky.androidide.activities.editor.EditorActivityKt.EXTRA_AUTO_BUILD_PROJECT, false)
+                    addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                }
+                appCtx.startActivity(intent)
+            } catch (e: Exception) {
+                handleViewModelError("Failed to open project in Build Menu: ${e.message}", e)
             }
         }
     }

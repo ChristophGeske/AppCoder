@@ -4,7 +4,11 @@ import android.content.Context
 import android.view.View
 import android.widget.Button
 import android.widget.TextView
+import androidx.core.content.ContextCompat
+import com.google.android.material.card.MaterialCardView
 import com.google.android.material.textfield.TextInputEditText
+import com.google.android.material.textfield.TextInputLayout
+import com.itsaky.androidide.R
 
 enum class SpotlightStep {
     PROJECT_HUB,
@@ -13,10 +17,6 @@ enum class SpotlightStep {
     FIX_ERROR
 }
 
-/**
- * Manages the 4 focused workflow submenus (Project Hub -> Describe -> Paste -> Fix Error)
- * so only controls relevant to the current pipeline phase are shown.
- */
 class FileEditorSpotlightHelper(
     private val context: Context,
     private val scrollController: FileEditorScrollController,
@@ -27,6 +27,8 @@ class FileEditorSpotlightHelper(
     private val phaseDescribe: View,
     private val phasePaste: View,
     private val phaseFixError: View,
+    private val browserPasteCard: MaterialCardView,
+    private val pastedResponseLayout: TextInputLayout,
     private val tvPasteStepTitle: TextView,
     private val etErrorOutput: TextInputEditText,
     private val onPhaseChanged: (SpotlightStep) -> Unit = {}
@@ -42,23 +44,21 @@ class FileEditorSpotlightHelper(
         phasePaste.visibility = if (step == SpotlightStep.PASTE_OUTPUT) View.VISIBLE else View.GONE
         phaseFixError.visibility = if (step == SpotlightStep.FIX_ERROR) View.VISIBLE else View.GONE
 
-        // Phase header (Back + Model Picker) shows in active work phases; Project Hub has its own clean header with Settings
         phaseHeaderBar.visibility = if (step == SpotlightStep.PROJECT_HUB) View.GONE else View.VISIBLE
 
         when (step) {
             SpotlightStep.PROJECT_HUB -> Unit
             SpotlightStep.WRITE_PROMPT -> {
-                btnPhaseBack.text = "← Project"
+                btnPhaseBack.text = "← Back"
                 tvPhaseTitle.text = "Describe App"
             }
             SpotlightStep.PASTE_OUTPUT -> {
-                btnPhaseBack.text = "← Prompt"
+                btnPhaseBack.text = "← Back"
                 tvPhaseTitle.text = "Paste AI Code"
-                tvPasteStepTitle.text = "Paste AI Code or Error Fix"
             }
             SpotlightStep.FIX_ERROR -> {
-                btnPhaseBack.text = "← Project"
-                tvPhaseTitle.text = "Fix Error"
+                btnPhaseBack.text = "← Back"
+                tvPhaseTitle.text = "Build / Runtime Error"
             }
         }
 
@@ -69,8 +69,32 @@ class FileEditorSpotlightHelper(
     }
 
     /**
-     * Navigates one phase back. Returns true if handled internally, false if already at Project Hub.
+     * Highlights the Paste card with a red border and unmistakable copy when AppCoder
+     * is waiting for the user to paste an AI-generated Error Fix.
      */
+    fun applyPasteErrorFixHighlight(isAwaitingErrorFix: Boolean) {
+        val density = context.resources.displayMetrics.density
+        if (isAwaitingErrorFix) {
+            browserPasteCard.strokeColor = ContextCompat.getColor(context, R.color.appcoder_error)
+            browserPasteCard.strokeWidth = (2 * density).toInt()
+            tvPasteStepTitle.text = "Paste AI Error Fix Code Here"
+            tvPasteStepTitle.setTextColor(ContextCompat.getColor(context, R.color.appcoder_error))
+            pastedResponseLayout.hint = "Paste newly generated fix code here (replaces previous code)"
+            if (currentStep == SpotlightStep.PASTE_OUTPUT) {
+                tvPhaseTitle.text = "Paste Error Fix"
+            }
+        } else {
+            browserPasteCard.strokeColor = ContextCompat.getColor(context, R.color.appcoder_outline_variant)
+            browserPasteCard.strokeWidth = (1 * density).toInt()
+            tvPasteStepTitle.text = "Paste AI Code or Error Fix"
+            tvPasteStepTitle.setTextColor(ContextCompat.getColor(context, R.color.appcoder_on_surface))
+            pastedResponseLayout.hint = "Paste ===APPCODER_START=== ... output here"
+            if (currentStep == SpotlightStep.PASTE_OUTPUT) {
+                tvPhaseTitle.text = "Paste AI Code"
+            }
+        }
+    }
+
     fun navigateBack(): Boolean {
         return when (currentStep) {
             SpotlightStep.PROJECT_HUB -> false

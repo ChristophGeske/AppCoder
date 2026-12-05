@@ -86,6 +86,7 @@ open class EditorHandlerActivity : ProjectHandlerActivity(), IEditorHandler {
 
   private var shouldAutoBuildOnInit = false
   private var hasTriggeredInitialAutoBuild = false
+  private var pendingInstallAfterAutoBuild = false
   var isExportingShareableApk: Boolean = false
     private set
   private var exportShareableVersionKey: String? = null
@@ -313,11 +314,8 @@ open class EditorHandlerActivity : ProjectHandlerActivity(), IEditorHandler {
       openCurrentProjectInAiMenu()
     }
 
-    content.aiSplitStopAiBtn.setOnClickListener {
-      com.itsaky.androidide.services.AiForegroundService.stop(this)
-      AutoFixStateManager.disableAutoFixMode()
-      Toast.makeText(this, "Stopped AI background service.", Toast.LENGTH_SHORT).show()
-    }
+    // Generation is already finished in the Build menu — keep the Stop AI button hidden here
+    content.aiSplitStopAiBtn.visibility = View.GONE
 
     content.aiSplitHeader.setOnClickListener {
       val next = when (currentAiSplitState) {
@@ -765,12 +763,35 @@ open class EditorHandlerActivity : ProjectHandlerActivity(), IEditorHandler {
               packageName = pkgName,
               errorLog = cleanError
             )
-            com.itsaky.androidide.dialogs.ai.BrowserAiBridge.copyPromptAndOpenBrowser(
-              context = this,
-              provider = provider,
-              promptText = fixPrompt,
-              preferExistingThread = true
+            com.itsaky.androidide.dialogs.ai.BrowserAiBridge.copyToClipboard(this, "AppCoder Prompt", fixPrompt)
+            settings.prepareForErrorFixPaste(
+              appNameForStore,
+              com.itsaky.androidide.dialogs.ai.AppCoderSettingsStore.VERSION_TEMP_FAILED
             )
+
+            // Position AppCoder directly on the cleared, red-marked Paste Fix page so returning from Gemini/ChatGPT lands right there
+            if (currentProjectName != null && projectsBaseDirPath != null) {
+              val aiIntent = FileEditorActivity.newIntent(this, projectsBaseDirPath).apply {
+                putExtra(FileEditorActivity.EXTRA_PREFILL_APP_NAME, currentProjectName)
+                putExtra(FileEditorActivity.EXTRA_PREFILL_ERROR_TEXT, cleanError)
+                putExtra(FileEditorActivity.EXTRA_FOCUS_PASTE_STEP, true)
+                putExtra(FileEditorActivity.EXTRA_AWAITING_ERROR_FIX, true)
+                putExtra(FileEditorActivity.EXTRA_IS_AUTO_RETRY_ATTEMPT, false)
+              }
+              aiActivityLauncher.launch(aiIntent)
+            }
+
+            if (!provider.isCopyOnly) {
+              android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                com.itsaky.androidide.dialogs.ai.BrowserAiBridge.copyPromptAndOpenBrowser(
+                  context = this,
+                  provider = provider,
+                  promptText = fixPrompt,
+                  preferExistingThread = true
+                )
+              }, 180L)
+            }
+
             Toast.makeText(
               this,
               "Fix prompt copied! Paste it into your EXISTING ${provider.shortName} thread (do not start a new thread).",
@@ -869,8 +890,9 @@ open class EditorHandlerActivity : ProjectHandlerActivity(), IEditorHandler {
   fun handleAutoFixBuildSuccess(tasks: List<String?>) {
     val wasAssemblyTask = tasks.any { it?.contains("assemble", ignoreCase = true) == true }
 
-    if (wasAssemblyTask && (AutoFixStateManager.isAutoFixModeGloballyActive || shouldAutoBuildOnInit)) {
+    if (wasAssemblyTask && (AutoFixStateManager.isAutoFixModeGloballyActive || shouldAutoBuildOnInit || pendingInstallAfterAutoBuild)) {
       shouldAutoBuildOnInit = false
+      pendingInstallAfterAutoBuild = false
       Toast.makeText(this, "Build successful! Installing app...", Toast.LENGTH_LONG).show()
 
       lifecycleScope.launch {
@@ -945,11 +967,13 @@ open class EditorHandlerActivity : ProjectHandlerActivity(), IEditorHandler {
     val projectDir = try { ProjectManagerImpl.getInstance().projectDir } catch (_: Exception) { null } ?: return
     val appName = projectDir.name.substringBeforeLast("_v")
 
-    runOnUiThread {
+    // Wait briefly so the system APK installer can pop up first, then keep the share bar visible for 10 seconds
+    android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+      if (isFinishing || isDestroyed) return@postDelayed
       com.google.android.material.snackbar.Snackbar.make(
         binding.root,
         "Build succeeded (${verifiedVersionKey ?: "ready"}). Need a clean APK for a friend?",
-        com.google.android.material.snackbar.Snackbar.LENGTH_LONG
+        10_000
       )
         .setAction("📤 Share Clean APK") {
           lifecycleScope.launch(Dispatchers.IO) {
@@ -970,7 +994,7 @@ open class EditorHandlerActivity : ProjectHandlerActivity(), IEditorHandler {
           }
         }
         .show()
-    }
+    }, 1200L)
   }
 
   override fun onApkInstallationFailed(statusCode: Int, statusMessage: String) {
@@ -1066,6 +1090,7 @@ open class EditorHandlerActivity : ProjectHandlerActivity(), IEditorHandler {
     if (shouldAutoBuildOnInit && !hasTriggeredInitialAutoBuild && !editorViewModel.isInitializing) {
       hasTriggeredInitialAutoBuild = true
       shouldAutoBuildOnInit = false
+      pendingInstallAfterAutoBuild = true
       lifecycleScope.launch(Dispatchers.Main) {
         delay(500L)
         if (!isDestroyed && !isFinishing) {
@@ -1087,6 +1112,7 @@ open class EditorHandlerActivity : ProjectHandlerActivity(), IEditorHandler {
     if (isSuccessful && shouldAutoBuildOnInit && !hasTriggeredInitialAutoBuild) {
       hasTriggeredInitialAutoBuild = true
       shouldAutoBuildOnInit = false
+      pendingInstallAfterAutoBuild = true
       lifecycleScope.launch(Dispatchers.Main) {
         invalidateOptionsMenu()
         delay(600L)

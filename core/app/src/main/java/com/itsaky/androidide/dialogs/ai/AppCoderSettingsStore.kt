@@ -142,6 +142,8 @@ class AppCoderSettingsStore(context: Context) {
         private const val PREFIX_DESC = "ac_vdesc_"
         private const val PREFIX_PASTE = "ac_vpaste_"
         private const val PREFIX_ERROR = "ac_verr_"
+        private const val PREFIX_PREV_PASTE = "ac_prev_paste_"
+        private const val PREFIX_AWAITING_FIX = "ac_awaiting_fix_"
         private const val PREFIX_BATCH = "ac_vbatch_"
         private const val PREFIX_HAS_TEMP_FAILED = "ac_has_temp_failed_"
         private const val PREFIX_LAST_VERSION = "ac_last_ver_"
@@ -161,8 +163,6 @@ class AppCoderSettingsStore(context: Context) {
         private const val KEY_AUTO_DOWNGRADE = "appcoder_auto_downgrade"
         private const val KEY_AUTO_FIX = "appcoder_auto_fix"
     }
-
-
 
     private val prefs: SharedPreferences =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -190,7 +190,6 @@ class AppCoderSettingsStore(context: Context) {
     var lastAppName: String
         get() = prefs.getString(KEY_LAST_APP_NAME, "") ?: ""
         set(value) = prefs.edit().putString(KEY_LAST_APP_NAME, value).apply()
-
 
     fun isHintDismissed(hintId: String): Boolean =
         prefs.getBoolean("$PREFIX_HINT_DISMISSED$hintId", false)
@@ -226,6 +225,8 @@ class AppCoderSettingsStore(context: Context) {
                 key.startsWith("${PREFIX_DESC}${oldSlug}__") -> key.replaceFirst("${PREFIX_DESC}${oldSlug}__", "${PREFIX_DESC}${newSlug}__")
                 key.startsWith("${PREFIX_PASTE}${oldSlug}__") -> key.replaceFirst("${PREFIX_PASTE}${oldSlug}__", "${PREFIX_PASTE}${newSlug}__")
                 key.startsWith("${PREFIX_ERROR}${oldSlug}__") -> key.replaceFirst("${PREFIX_ERROR}${oldSlug}__", "${PREFIX_ERROR}${newSlug}__")
+                key.startsWith("${PREFIX_PREV_PASTE}${oldSlug}__") -> key.replaceFirst("${PREFIX_PREV_PASTE}${oldSlug}__", "${PREFIX_PREV_PASTE}${newSlug}__")
+                key.startsWith("${PREFIX_AWAITING_FIX}${oldSlug}__") -> key.replaceFirst("${PREFIX_AWAITING_FIX}${oldSlug}__", "${PREFIX_AWAITING_FIX}${newSlug}__")
                 key.startsWith("${PREFIX_BATCH}${oldSlug}__") -> key.replaceFirst("${PREFIX_BATCH}${oldSlug}__", "${PREFIX_BATCH}${newSlug}__")
                 key == "${PREFIX_HAS_TEMP_FAILED}$oldSlug" -> "${PREFIX_HAS_TEMP_FAILED}$newSlug"
                 key == "${PREFIX_LAST_VERSION}$oldSlug" -> "${PREFIX_LAST_VERSION}$newSlug"
@@ -277,6 +278,33 @@ class AppCoderSettingsStore(context: Context) {
     fun setVersionError(appName: String, versionKey: String, text: String) {
         val k = slotKey(appName, versionKey)
         prefs.edit().putString("$PREFIX_ERROR$k", text).apply()
+    }
+
+    fun getPreviousPastedResponse(appName: String, versionKey: String): String =
+        prefs.getString("$PREFIX_PREV_PASTE${slotKey(appName, versionKey)}", "") ?: ""
+
+    fun setPreviousPastedResponse(appName: String, versionKey: String, text: String) {
+        prefs.edit().putString("$PREFIX_PREV_PASTE${slotKey(appName, versionKey)}", text).apply()
+    }
+
+    fun isAwaitingErrorFix(appName: String, versionKey: String): Boolean =
+        prefs.getBoolean("$PREFIX_AWAITING_FIX${slotKey(appName, versionKey)}", false)
+
+    fun setAwaitingErrorFix(appName: String, versionKey: String, awaiting: Boolean) {
+        prefs.edit().putBoolean("$PREFIX_AWAITING_FIX${slotKey(appName, versionKey)}", awaiting).apply()
+    }
+
+    /**
+     * Archives the current pasted code (if any), clears the active paste box so the user
+     * lands in a fresh input field, and flags that AppCoder is expecting a new error fix.
+     */
+    fun prepareForErrorFixPaste(appName: String, versionKey: String) {
+        val currentPaste = getVersionState(appName, versionKey).pastedResponse
+        if (currentPaste.isNotBlank()) {
+            setPreviousPastedResponse(appName, versionKey, currentPaste)
+        }
+        setVersionPastedResponse(appName, versionKey, "")
+        setAwaitingErrorFix(appName, versionKey, true)
     }
 
     fun getBatchState(appName: String, versionKey: String): PersistedBatchState? {
@@ -343,6 +371,8 @@ class AppCoderSettingsStore(context: Context) {
             .remove("$PREFIX_DESC$k")
             .remove("$PREFIX_PASTE$k")
             .remove("$PREFIX_ERROR$k")
+            .remove("$PREFIX_PREV_PASTE$k")
+            .remove("$PREFIX_AWAITING_FIX$k")
             .remove("$PREFIX_BATCH$k")
             .apply()
     }
@@ -408,6 +438,8 @@ class AppCoderSettingsStore(context: Context) {
             .remove("$PREFIX_DESC$draftKey")
             .remove("$PREFIX_PASTE$draftKey")
             .remove("$PREFIX_ERROR$draftKey")
+            .remove("$PREFIX_PREV_PASTE$draftKey")
+            .remove("$PREFIX_AWAITING_FIX$draftKey")
             .remove("$PREFIX_BATCH$draftKey")
             .apply()
 
@@ -440,6 +472,8 @@ class AppCoderSettingsStore(context: Context) {
             .putString("$PREFIX_DESC$targetKey", finalDesc)
             .putString("$PREFIX_PASTE$targetKey", finalPaste)
             .putString("$PREFIX_ERROR$targetKey", "")
+            .remove("$PREFIX_PREV_PASTE$targetKey")
+            .remove("$PREFIX_AWAITING_FIX$targetKey")
             .remove("$PREFIX_BATCH$targetKey")
             .putBoolean("$PREFIX_HAS_TEMP_FAILED$slug", false)
             .putString("$PREFIX_LAST_VERSION$slug", verifiedVersionKey)
@@ -447,10 +481,14 @@ class AppCoderSettingsStore(context: Context) {
             .remove("$PREFIX_DESC$draftKey")
             .remove("$PREFIX_PASTE$draftKey")
             .remove("$PREFIX_ERROR$draftKey")
+            .remove("$PREFIX_PREV_PASTE$draftKey")
+            .remove("$PREFIX_AWAITING_FIX$draftKey")
             .remove("$PREFIX_BATCH$draftKey")
             .remove("$PREFIX_DESC$failedKey")
             .remove("$PREFIX_PASTE$failedKey")
             .remove("$PREFIX_ERROR$failedKey")
+            .remove("$PREFIX_PREV_PASTE$failedKey")
+            .remove("$PREFIX_AWAITING_FIX$failedKey")
             .remove("$PREFIX_BATCH$failedKey")
             .apply()
     }

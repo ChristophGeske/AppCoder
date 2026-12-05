@@ -44,7 +44,8 @@ class GeminiWorkflowCoordinator(
     companion object {
         private const val TAG = "AiWorkflow_Merged"
         private const val PROTECTED_VERSION_FILE = ".version_source"
-        private val PROTECTED_FILES = setOf(PROTECTED_VERSION_FILE, AppVersionStore.UNVERIFIED_FILE)
+        private const val DIRTY_SNAPSHOT_MARKER = ".appcoder_needs_snapshot"
+        private val PROTECTED_FILES = setOf(PROTECTED_VERSION_FILE, AppVersionStore.UNVERIFIED_FILE, DIRTY_SNAPSHOT_MARKER)
 
         private const val MAX_FALLBACK_RETRIES = 2
         private const val MAX_NEED_MORE_ROUNDS = 6
@@ -623,7 +624,10 @@ class GeminiWorkflowCoordinator(
                     appliedFilesThisRun.addAll(modifications.filesToPatch.keys)
                     anyChangesApplied = anyChangesApplied || changesApplied
 
-                    if (changesApplied) AppVersionStore.markUnverified(projectDir)
+                    if (changesApplied) {
+                        AppVersionStore.markUnverified(projectDir)
+                        runCatching { File(projectDir, DIRTY_SNAPSHOT_MARKER).writeText("api") }
+                    }
                     if (summary.isNotBlank()) logViaBridge(summary)
 
                     val morePending = modifications.hasMore || modifications.remainingFiles.isNotEmpty()

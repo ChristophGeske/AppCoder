@@ -105,9 +105,7 @@ class EditorBuildEventListener : GradleBuildService.EventListener {
         return
       }
 
-      Log.i(TAG, "Full assembly build successful. Creating versioned snapshot.")
-      Toast.makeText(currentActivity, "Build Succeeded! Saving snapshot...", Toast.LENGTH_SHORT).show()
-      var createdVersionKey: String? = null
+      var activeVersionKey: String? = null
       try {
         val projectManager = ProjectManagerImpl.getInstance()
         val currentProjectDir = projectManager.projectDir
@@ -134,21 +132,46 @@ class EditorBuildEventListener : GradleBuildService.EventListener {
             bridge = dummyBridge
           )
 
-          val createdVersionDir = opsHandler.createVersionedCopy(currentProjectDir, baseProjectName)
-          if (createdVersionDir != null) {
-            val versionNum = createdVersionDir.name.substringAfterLast("_v", "")
-            if (versionNum.isNotBlank()) {
-              createdVersionKey = "_v$versionNum"
-              com.itsaky.androidide.dialogs.ai.AppCoderSettingsStore(currentActivity)
-                .promoteDraftToVerifiedVersion(baseProjectName, createdVersionKey!!)
+          val dirtyMarker = File(currentProjectDir, ".appcoder_needs_snapshot")
+          val existingVersions = opsHandler.findProjectVersions(baseProjectName)
+          val needsNewSnapshot = dirtyMarker.exists() || existingVersions.isEmpty()
+
+          if (needsNewSnapshot) {
+            Log.i(TAG, "Code changes detected. Creating new versioned snapshot.")
+            Toast.makeText(currentActivity, "Build Succeeded! Saving new version...", Toast.LENGTH_SHORT).show()
+
+            val createdVersionDir = opsHandler.createVersionedCopy(currentProjectDir, baseProjectName)
+            if (createdVersionDir != null) {
+              // Clear dirty marker in both working dir and the new snapshot so rebuilds never create duplicates
+              dirtyMarker.delete()
+              File(createdVersionDir, ".appcoder_needs_snapshot").delete()
+
+              val versionNum = createdVersionDir.name.substringAfterLast("_v", "")
+              if (versionNum.isNotBlank()) {
+                activeVersionKey = "_v$versionNum"
+                runCatching { File(currentProjectDir, ".version_source").writeText(activeVersionKey!!) }
+                com.itsaky.androidide.dialogs.ai.AppCoderSettingsStore(currentActivity)
+                  .promoteDraftToVerifiedVersion(baseProjectName, activeVersionKey!!)
+              }
             }
+          } else {
+            val sourceVer = runCatching {
+              File(currentProjectDir, ".version_source").takeIf { it.exists() }?.readText()?.trim()
+            }.getOrNull()?.takeIf { it.startsWith("_v") }
+            activeVersionKey = sourceVer ?: existingVersions.lastOrNull()?.let { "_v$it" }
+            Log.i(TAG, "Rebuild of existing version ($activeVersionKey) with no code changes — skipping duplicate snapshot.")
+            Toast.makeText(
+              currentActivity,
+              "Build Succeeded! (${activeVersionKey ?: "unchanged"} — no new version created)",
+              Toast.LENGTH_SHORT
+            ).show()
           }
         }
       } catch (e: Exception) {
-        Log.e(TAG, "Failed to create versioned snapshot. This will not block app installation.", e)
+        Log.e(TAG, "Failed to handle versioned snapshot. This will not block app installation.", e)
         Toast.makeText(currentActivity, "Warning: Could not save project snapshot.", Toast.LENGTH_SHORT).show()
       }
-      currentActivity.showPostBuildShareOffer(createdVersionKey)
+      currentActivity.showPostBuildShareOffer(activeVersionKey)
     }
 
     if (currentActivity.isAutoFixModeActivePublic) {

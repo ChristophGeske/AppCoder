@@ -75,6 +75,7 @@ class FileEditorProjectController(
             lastConfirmedExistingAppName = null
             settings.clearVersionState("", VERSION_DRAFT)
             viewModel.clearBrowserBatchState("", VERSION_DRAFT)
+            clearVersionsUiImmediately()
             viewModel.updateIsModifyingProjectFlag(false)
             viewModel.onProjectNameClearedOrNew()
             loadVersionSlot("", VERSION_DRAFT)
@@ -337,6 +338,24 @@ class FileEditorProjectController(
         }
     }
 
+    fun doesActiveProjectExistOnDisk(): Boolean {
+        val name = appNameAutocomplete.text?.toString()?.trim().orEmpty()
+        if (name.isBlank()) return false
+        val baseDir = viewModel.projectsBaseDir ?: return false
+        val dir = File(baseDir, name)
+        return dir.exists() && dir.isDirectory
+    }
+
+    private fun clearVersionsUiImmediately() {
+        currentVersionOptions = emptyList()
+        setProgrammaticSync(true)
+        appVersionSpinner.adapter = null
+        setProgrammaticSync(false)
+        appVersionLayout.visibility = View.GONE
+        btnStartModifyVersion.visibility = View.GONE
+        btnShareVersionApk.visibility = View.GONE
+    }
+
     fun refreshExistingProjectsDropdown() {
         val baseDir = viewModel.projectsBaseDir ?: return
         val names = baseDir.listFiles { file -> file.isDirectory && !file.name.startsWith(".") }
@@ -365,6 +384,10 @@ class FileEditorProjectController(
     }
 
     fun onProjectVersionsUpdated(options: List<FileEditorViewModel.VersionOption>) {
+        if (!activeAppWasExisting || activeAppKey.isBlank()) {
+            clearVersionsUiImmediately()
+            return
+        }
         currentVersionOptions = options
         appVersionLayout.visibility = if (options.isNotEmpty()) View.VISIBLE else View.GONE
         appVersionSpinner.isEnabled = (viewModel.isLoading.value != true) && options.isNotEmpty()
@@ -617,6 +640,7 @@ class FileEditorProjectController(
                 draftBaseVersionKey = null
                 settings.clearVersionState(typedName, VERSION_DRAFT)
                 viewModel.clearBrowserBatchState(typedName, VERSION_DRAFT)
+                clearVersionsUiImmediately()
                 viewModel.updateIsModifyingProjectFlag(false)
                 viewModel.onProjectNameClearedOrNew()
                 loadVersionSlot(typedName, VERSION_DRAFT)
@@ -680,11 +704,12 @@ class FileEditorProjectController(
             }
             viewModel.onProjectNameSelected(matchedName)
         } else {
+            activeAppWasExisting = false
+            clearVersionsUiImmediately()
             viewModel.onProjectNameClearedOrNew()
             isInModificationDraftMode = false
             draftBaseVersionKey = null
-            if (activeAppWasExisting || !enteredName.equals(activeAppKey, ignoreCase = true)) {
-                activeAppWasExisting = false
+            if (!enteredName.equals(activeAppKey, ignoreCase = true)) {
                 loadVersionSlot(enteredName, VERSION_DRAFT)
             }
         }

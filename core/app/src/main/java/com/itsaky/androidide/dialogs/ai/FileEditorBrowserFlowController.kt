@@ -30,6 +30,7 @@ class FileEditorBrowserFlowController(
     private val etPastedResponse: TextInputEditText,
     private val btnPasteResponse: Button,
     private val btnClearPastedResponse: Button,
+    private val btnRestorePreviousPaste: Button,
     private val batchContinuationBox: LinearLayout,
     private val tvBatchStatus: TextView,
     private val btnBatchPrev: Button,
@@ -56,6 +57,15 @@ class FileEditorBrowserFlowController(
     private var stashedLivePasteDraft: String = ""
 
     fun isViewingBatchHistory(): Boolean = viewingHistoryIndex != null
+
+    fun updatePasteErrorFixUi() {
+        val proj = projectControllerProvider()
+        val awaitingFix = settings.isAwaitingErrorFix(proj.activeAppKey, proj.activeVersionKey)
+        spotlightProvider().applyPasteErrorFixHighlight(awaitingFix)
+
+        val hasPrev = settings.getPreviousPastedResponse(proj.activeAppKey, proj.activeVersionKey).isNotBlank()
+        btnRestorePreviousPaste.visibility = if (hasPrev && viewingHistoryIndex == null) View.VISIBLE else View.GONE
+    }
 
     fun setupListeners() {
         val openModelPicker = {
@@ -105,6 +115,29 @@ class FileEditorBrowserFlowController(
 
         btnClearPastedResponse.setOnClickListener {
             projectControllerProvider().setPastedResponseInActiveSlot("")
+        }
+
+        btnRestorePreviousPaste.setOnClickListener {
+            val proj = projectControllerProvider()
+            val prev = settings.getPreviousPastedResponse(proj.activeAppKey, proj.activeVersionKey)
+            if (prev.isBlank()) {
+                Toast.makeText(activity, "No previous pasted code saved.", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            val preview = prev.take(600) + if (prev.length > 600) "\n\n... (${prev.length} chars total)" else ""
+            MaterialAlertDialogBuilder(activity)
+                .setTitle("Previous Pasted Code")
+                .setMessage(preview)
+                .setPositiveButton("Copy to Clipboard") { _, _ ->
+                    BrowserAiBridge.copyToClipboard(activity, "Previous AI Code", prev)
+                    Toast.makeText(activity, "Previous code copied to clipboard.", Toast.LENGTH_SHORT).show()
+                }
+                .setNeutralButton("Restore to Box") { _, _ ->
+                    proj.setPastedResponseInActiveSlot(prev)
+                    Toast.makeText(activity, "Restored previous pasted code.", Toast.LENGTH_SHORT).show()
+                }
+                .setNegativeButton("Close", null)
+                .show()
         }
 
         btnBatchPrev.setOnClickListener {
@@ -377,14 +410,19 @@ class FileEditorBrowserFlowController(
             val projectDir = viewModel.projectsBaseDir?.let { File(it, appName) }
             val pkgName = ProjectFileUtils.findCommonPackageName(projectDir, appName, emptyList())
             val fixPrompt = BrowserAiBridge.buildThreadErrorFixPrompt(appName, pkgName, errorText)
+            settings.prepareForErrorFixPaste(appName, proj.activeVersionKey)
+            proj.setPastedResponseInActiveSlot("")
+
+            // Jump to the cleared, red-marked Paste Fix page before switching to the AI app
+            spotlightProvider().apply(SpotlightStep.PASTE_OUTPUT)
+            updatePasteErrorFixUi()
+
             BrowserAiBridge.copyPromptAndOpenBrowser(
                 context = activity,
                 provider = provider,
                 promptText = fixPrompt,
                 preferExistingThread = true
             )
-            // Auto-jump to Phase 2 (Paste Code) so the user immediately sees where to paste the fix
-            spotlightProvider().apply(SpotlightStep.PASTE_OUTPUT)
             val msg = if (provider.isCopyOnly) {
                 "Fix prompt copied! Paste it into your existing AI chat thread (do NOT start a new thread), then tap Paste below."
             } else {
@@ -513,13 +551,40 @@ class FileEditorBrowserFlowController(
             .show()
     }
 
-    private fun handleApplyPastedBrowserOutput() {
+    private fun handleApplyPastedBrowserOutput(bypassMissingFixWarning: Boolean = false) {
         val raw = etPastedResponse.text?.toString().orEmpty()
         val proj = projectControllerProvider()
         val appName = proj.getResolvedAppName()
         val versionKey = proj.activeVersionKey
         val description = proj.getResolvedDescription()
         scrollController.hideKeyboard()
+
+        if (!bypassMissingFixWarning && settings.isAwaitingErrorFix(appName, versionKey)) {
+            val prev = settings.getPreviousPastedResponse(appName, versionKey)
+            val kind = BrowserAiBridge.detectPastedContentKind(raw)
+            val isSameAsPrevious = prev.isNotBlank() && raw.trim() == prev.trim()
+            val missingFixTag = kind != BrowserAiBridge.PastedContentKind.ERROR_FIX
+
+            if (isSameAsPrevious || missingFixTag) {
+                val warnMsg = if (isSameAsPrevious) {
+                    "You requested an error fix from the AI, but the box still contains your previous code—no new fix was pasted.\n\nDo you want to clear the box and paste the new fix, or apply anyway?"
+                } else {
+                    "You requested an error fix, but this text isn't tagged as a new error fix (===TYPE: ERROR_FIX===). If your AI simply omitted the tag you can still apply it.\n\nContinue anyway?"
+                }
+                MaterialAlertDialogBuilder(activity)
+                    .setTitle("No New Error Fix Detected")
+                    .setMessage(warnMsg)
+                    .setPositiveButton("Clear & Paste New Fix") { _, _ ->
+                        proj.setPastedResponseInActiveSlot("")
+                    }
+                    .setNeutralButton("Apply Anyway") { _, _ ->
+                        handleApplyPastedBrowserOutput(bypassMissingFixWarning = true)
+                    }
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .show()
+                return
+            }
+        }
 
         settings.setVersionDescription(appName, versionKey, description)
         settings.setVersionPastedResponse(appName, versionKey, raw)
@@ -550,7 +615,9 @@ class FileEditorBrowserFlowController(
                                 "• ◀ / ▶ arrows: Inspect earlier batches anytime."
                     )
                 } else {
+                    settings.setAwaitingErrorFix(appName, versionKey, false)
                     settings.setVersionPastedResponse(appName, versionKey, raw)
+                    updatePasteErrorFixUi()
                     onHideBanner()
                 }
             }

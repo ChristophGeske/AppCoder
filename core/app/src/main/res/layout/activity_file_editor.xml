@@ -72,10 +72,12 @@
                             style="@style/Widget.AppCoder.Button.Text"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
+                            android:layout_marginEnd="10dp"
                             android:minWidth="0dp"
                             android:paddingStart="4dp"
                             android:paddingEnd="8dp"
-                            android:text="← Project"
+                            android:text="← Back"
+                            android:textColor="@color/appcoder_on_surface_variant"
                             android:textSize="13sp" />
 
                         <TextView
@@ -313,18 +315,35 @@
                                         android:visibility="gone" />
                                 </LinearLayout>
 
-                                <!-- Shown only if an active error exists for this version -->
-                                <com.google.android.material.button.MaterialButton
-                                    android:id="@+id/btn_hub_open_error"
-                                    style="@style/Widget.AppCoder.Button.Text"
-                                    android:layout_width="wrap_content"
+                                <LinearLayout
+                                    android:layout_width="match_parent"
                                     android:layout_height="wrap_content"
-                                    android:layout_gravity="end"
                                     android:layout_marginTop="8dp"
-                                    android:text="Error Box →"
-                                    android:textColor="@color/appcoder_error"
-                                    android:textSize="12sp"
-                                    android:visibility="gone" />
+                                    android:gravity="center_vertical"
+                                    android:orientation="horizontal">
+
+                                    <com.google.android.material.button.MaterialButton
+                                        android:id="@+id/btn_hub_open_build_menu"
+                                        style="@style/Widget.AppCoder.Button.Text"
+                                        android:layout_width="0dp"
+                                        android:layout_height="wrap_content"
+                                        android:layout_weight="1"
+                                        android:gravity="start|center_vertical"
+                                        android:text="Open in Build Menu (Keep Files) →"
+                                        android:textColor="@color/appcoder_on_surface_variant"
+                                        android:textSize="12sp"
+                                        android:visibility="gone" />
+
+                                    <com.google.android.material.button.MaterialButton
+                                        android:id="@+id/btn_hub_open_error"
+                                        style="@style/Widget.AppCoder.Button.Text"
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:text="Error Box →"
+                                        android:textColor="@color/appcoder_error"
+                                        android:textSize="12sp"
+                                        android:visibility="gone" />
+                                </LinearLayout>
 
                                 <TextView
                                     android:id="@+id/request_counter_text"
@@ -621,6 +640,17 @@
                                         android:layout_marginStart="8dp"
                                         android:text="Clear"
                                         android:textColor="@color/appcoder_on_surface_variant" />
+
+                                    <com.google.android.material.button.MaterialButton
+                                        android:id="@+id/btn_restore_previous_paste"
+                                        style="@style/Widget.AppCoder.Button.Text"
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:layout_marginStart="4dp"
+                                        android:text="Previous ↺"
+                                        android:textColor="@color/appcoder_on_surface_variant"
+                                        android:textSize="12sp"
+                                        android:visibility="gone" />
                                 </LinearLayout>
                             </LinearLayout>
                         </com.google.android.material.card.MaterialCardView>
@@ -709,7 +739,7 @@
                                         android:layout_height="wrap_content"
                                         android:layout_weight="1"
                                         android:gravity="end|center_vertical"
-                                        android:text="Paste Fix →" />
+                                        android:text="Paste AI Fix Code Here →" />
                                 </LinearLayout>
                             </LinearLayout>
                         </com.google.android.material.card.MaterialCardView>

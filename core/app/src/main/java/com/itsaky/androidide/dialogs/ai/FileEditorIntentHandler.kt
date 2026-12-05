@@ -26,6 +26,7 @@ class FileEditorIntentHandler(
         val prefillError = incoming.getStringExtra(FileEditorActivity.EXTRA_PREFILL_ERROR_TEXT)
         val autoFixDesc = incoming.getStringExtra(FileEditorActivity.EXTRA_INITIAL_APP_DESCRIPTION_FOR_AUTO_FIX)
         val focusPaste = incoming.getBooleanExtra(FileEditorActivity.EXTRA_FOCUS_PASTE_STEP, false)
+        val awaitingErrorFix = incoming.getBooleanExtra(FileEditorActivity.EXTRA_AWAITING_ERROR_FIX, false)
 
         val appForSlot = if (!prefillName.isNullOrBlank()) {
             projectController.setAppNameFromExternal(prefillName, markExisting = settings.hasTempFailedVersion(prefillName))
@@ -42,6 +43,11 @@ class FileEditorIntentHandler(
         if (!prefillError.isNullOrBlank()) {
             settings.markTempFailedVersion(appForSlot, prefillError)
             projectController.setDraftState(inDraft = false, baseKey = null)
+        }
+
+        if (awaitingErrorFix) {
+            settings.setAwaitingErrorFix(appForSlot, targetVersion, true)
+            settings.setVersionPastedResponse(appForSlot, targetVersion, "")
         }
 
         if (!autoFixDesc.isNullOrBlank()) {
