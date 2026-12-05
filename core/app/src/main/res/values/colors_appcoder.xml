@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  ~  This file is part of AndroidIDE.
+  ~
+  ~  AndroidIDE is free software: you can redistribute it and/or modify
+  ~  it under the terms of the GNU General Public License as published by
+  ~  the Free Software Foundation, either version 3 of the License, or
+  ~  (at your option) any later version.
+  ~
+  ~  AndroidIDE is distributed in the hope that it will be useful,
+  ~  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  ~  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+  ~  GNU General Public License for more details.
+  ~
+  ~  You should have received a copy of the GNU General Public License
+  ~   along with AndroidIDE.  If not, see <https://www.gnu.org/licenses/>.
+  -->
+
+<resources>
+    <!-- Neutral Graphite Surfaces (Developer Dark Palette — kein Material-Default-Lila) -->
+    <color name="appcoder_surface">#0D1117</color>
+    <color name="appcoder_surface_container">#161B22</color>
+    <color name="appcoder_surface_container_high">#1F2630</color>
+    <color name="appcoder_on_surface">#E6EDF3</color>
+    <color name="appcoder_on_surface_variant">#8B949E</color>
+
+    <!-- Borders / Dividers -->
+    <color name="appcoder_outline">#484F58</color>
+    <color name="appcoder_outline_variant">#30363D</color>
+
+    <!-- Controlled Primary Accent (Clean Tech Blue, Kontrast > 8:1) -->
+    <color name="appcoder_primary">#58A6FF</color>
+    <color name="appcoder_on_primary">#08192B</color>
+    <color name="appcoder_primary_container">#132B45</color>
+    <color name="appcoder_on_primary_container">#D2E6FF</color>
+
+    <!-- Neutral Secondary (nimmt dem Hauptbutton nie die Aufmerksamkeit) -->
+    <color name="appcoder_secondary">#21262D</color>
+    <color name="appcoder_on_secondary">#E6EDF3</color>
+    <color name="appcoder_secondary_container">#262C36</color>
+    <color name="appcoder_on_secondary_container">#C9D1D9</color>
+
+    <!-- Semantic Status Colors (strikt nach Bedeutung) -->
+    <color name="appcoder_success">#3FB950</color>
+    <color name="appcoder_success_container">#122B1B</color>
+    <color name="appcoder_warning">#D29922</color>
+    <color name="appcoder_warning_container">#2D210B</color>
+    <color name="appcoder_error">#F85149</color>
+    <color name="appcoder_on_error">#FFFFFF</color>
+    <color name="appcoder_error_container">#351416</color>
+    <color name="appcoder_on_error_container">#FFDCD7</color>
+</resources>

@@ -28,7 +28,6 @@ import com.itsaky.androidide.dialogs.FileEditorActivity
 import com.itsaky.androidide.preferences.internal.GeneralPreferences
 import com.itsaky.androidide.projects.IProjectManager
 import com.itsaky.androidide.templates.ITemplateProvider
-import com.itsaky.androidide.utils.DialogUtils
 import com.itsaky.androidide.viewmodel.MainViewModel
 import java.io.File
 
@@ -41,7 +40,6 @@ class MainActivity : EdgeToEdgeIDEActivity() {
 
     private lateinit var fileEditorResultLauncher: ActivityResultLauncher<Intent>
 
-    // Payload for launching AI editor routed from EditorHandlerActivity
     private data class AiLaunchPayload(
         val projectsRootOverride: String?,
         val prefillName: String?,
@@ -50,7 +48,6 @@ class MainActivity : EdgeToEdgeIDEActivity() {
     )
     private var pendingAiLaunchPayload: AiLaunchPayload? = null
 
-    // Keys used for routing Editor -> Main -> FileEditorActivity
     companion object {
         private const val TAG = "MainActivity"
         private const val EXTRA_REQUEST_AI_EDITOR = "com.itsaky.androidide.REQUEST_AI_EDITOR"
@@ -78,7 +75,6 @@ class MainActivity : EdgeToEdgeIDEActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // _binding is initialized by super.onCreate -> bindLayout()
 
         fileEditorResultLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
             Log.d(TAG, "FileEditorActivity result received. ResultCode: ${result.resultCode}")
@@ -86,7 +82,6 @@ class MainActivity : EdgeToEdgeIDEActivity() {
             if (result.resultCode == Activity.RESULT_OK) {
                 val data = result.data
                 if (data == null) {
-                    Log.e(TAG, "FileEditorActivity returned OK but the result Intent was null.")
                     Toast.makeText(this, "Error: Received an empty result.", Toast.LENGTH_SHORT).show()
                     return@registerForActivityResult
                 }
@@ -95,8 +90,6 @@ class MainActivity : EdgeToEdgeIDEActivity() {
                 val wasAutoFixEnabled = data.getBooleanExtra(FileEditorActivity.EXTRA_ENABLE_AUTO_FIX, false)
 
                 if (projectPath != null) {
-                    Log.i(TAG, "FileEditorActivity finished successfully. Project path: $projectPath, Auto-Fix was Active: $wasAutoFixEnabled")
-
                     if (wasAutoFixEnabled && AutoFixStateManager.isAutoFixModeGloballyActive) {
                         Toast.makeText(this, "AI finished. Starting build for '${File(projectPath).name}'...", Toast.LENGTH_LONG).show()
                         openAndBuildProject(File(projectPath))
@@ -105,14 +98,12 @@ class MainActivity : EdgeToEdgeIDEActivity() {
                         openProject(File(projectPath))
                     }
                 } else {
-                    Log.w(TAG, "FileEditorActivity returned OK but project path was null.")
                     if (wasAutoFixEnabled) {
                         AutoFixStateManager.disableAutoFixMode()
                         Toast.makeText(this, "Auto-fix cycle stopped: Project path was lost.", Toast.LENGTH_LONG).show()
                     }
                 }
             } else {
-                Log.i(TAG, "FileEditorActivity was cancelled or returned an error. Disabling auto-fix if it was active.")
                 AutoFixStateManager.disableAutoFixMode()
             }
         }
@@ -121,10 +112,10 @@ class MainActivity : EdgeToEdgeIDEActivity() {
         setupNavigation()
         setupLaunchAiEditorButton()
 
-        // Handle possible Editor->Main routing request on cold start
-        handleIntentToMaybeLaunchAi(intent)
+        // Clear any stale lastOpenedProject on cold start so we always stay on the Start/AI Menu
+        GeneralPreferences.lastOpenedProject = GeneralPreferences.NO_OPENED_PROJECT
 
-        openLastProject()
+        handleIntentToMaybeLaunchAi(intent)
     }
 
     override fun onNewIntent(intent: Intent?) {
@@ -147,7 +138,6 @@ class MainActivity : EdgeToEdgeIDEActivity() {
             prefillDescription = incoming.getStringExtra(FileEditorActivity.EXTRA_PREFILL_APP_DESCRIPTION),
             isAutoRetry = incoming.getBooleanExtra(FileEditorActivity.EXTRA_IS_AUTO_RETRY_ATTEMPT, false)
         )
-        // Clear flags to avoid re-triggering if this intent lingers
         incoming.removeExtra(EXTRA_REQUEST_AI_EDITOR)
         incoming.removeExtra(EXTRA_AI_PROJECTS_ROOT_OVERRIDE)
 
@@ -216,47 +206,25 @@ class MainActivity : EdgeToEdgeIDEActivity() {
         }
     }
 
-    private fun openLastProject() {
-        binding.root.post { tryOpenLastProject() }
-    }
-
-    private fun tryOpenLastProject() {
-        if (!GeneralPreferences.autoOpenProjects) return
-        val openedProject = GeneralPreferences.lastOpenedProject
-        if (GeneralPreferences.NO_OPENED_PROJECT == openedProject || openedProject.isNullOrEmpty()) return
-
-        val project = File(openedProject)
-        if (!project.exists() || !project.isDirectory) {
-            Toast.makeText(this, R.string.msg_opened_project_does_not_exist, Toast.LENGTH_SHORT).show()
-            GeneralPreferences.lastOpenedProject = GeneralPreferences.NO_OPENED_PROJECT
-            return
-        }
-        if (GeneralPreferences.confirmProjectOpen) {
-            askProjectOpenPermission(project)
-            return
-        }
-        openProject(project)
-    }
-
-    private fun askProjectOpenPermission(root: File) {
-        DialogUtils.newMaterialDialogBuilder(this)
-            .setTitle(R.string.title_confirm_open_project)
-            .setMessage(getString(R.string.msg_confirm_open_project, root.absolutePath))
-            .setCancelable(false)
-            .setPositiveButton(R.string.yes) { _, _ -> openProject(root) }
-            .setNegativeButton(R.string.no) { _, _ -> }
-            .show()
-    }
-
+    /**
+     * Opens an existing project WITHOUT triggering an automatic build.
+     */
     internal fun openProject(root: File) {
+        AutoFixStateManager.disableAutoFixMode()
         IProjectManager.getInstance().openProject(root)
-        GeneralPreferences.lastOpenedProject = root.absolutePath
-        startActivity(Intent(this, EditorActivityKt::class.java))
+        GeneralPreferences.lastOpenedProject = GeneralPreferences.NO_OPENED_PROJECT
+        val intent = Intent(this, EditorActivityKt::class.java).apply {
+            putExtra(EditorActivityKt.EXTRA_AUTO_BUILD_PROJECT, false)
+        }
+        startActivity(intent)
     }
 
+    /**
+     * Opens a project and triggers an automatic build (used only when requested by the AI flow).
+     */
     internal fun openAndBuildProject(root: File) {
         IProjectManager.getInstance().openProject(root)
-        GeneralPreferences.lastOpenedProject = root.absolutePath
+        GeneralPreferences.lastOpenedProject = GeneralPreferences.NO_OPENED_PROJECT
         val intent = Intent(this, EditorActivityKt::class.java).apply {
             putExtra(EditorActivityKt.EXTRA_AUTO_BUILD_PROJECT, true)
         }
@@ -277,7 +245,6 @@ class MainActivity : EdgeToEdgeIDEActivity() {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == STORAGE_PERMISSION_REQUEST_CODE) {
             if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
-                // If we were routing from Editor, use the pending payload
                 val payload = pendingAiLaunchPayload
                 pendingAiLaunchPayload = null
                 launchFileEditorActivityInternal(payload)
@@ -290,8 +257,8 @@ class MainActivity : EdgeToEdgeIDEActivity() {
     private fun getAndroidIDEProjectsRootPath(): String? {
         val projectsBase = getExternalFilesDir(null)
         if (projectsBase == null) {
-            Toast.makeText(this, "External storage unavailable.", Toast.LENGTH_SHORT).show();
-            return null;
+            Toast.makeText(this, "External storage unavailable.", Toast.LENGTH_SHORT).show()
+            return null
         }
         val projectsDir = File(projectsBase, "AndroidIDEProjects")
         if (!projectsDir.exists()) {

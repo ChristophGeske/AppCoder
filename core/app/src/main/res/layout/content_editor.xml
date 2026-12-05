@@ -1,4 +1,5 @@
-<?xml version="1.0" encoding="utf-8"?><!--
+<?xml version="1.0" encoding="utf-8"?>
+<!--
   ~  This file is part of AndroidIDE.
   ~
   ~  AndroidIDE is free software: you can redistribute it and/or modify
@@ -16,101 +17,342 @@
   -->
 
 <androidx.coordinatorlayout.widget.CoordinatorLayout xmlns:android="http://schemas.android.com/apk/res/android"
-  xmlns:app="http://schemas.android.com/apk/res-auto"
-  xmlns:tools="http://schemas.android.com/tools"
-  android:id="@+id/realContainer"
-  android:layout_width="match_parent"
-  android:layout_height="match_parent"
-  android:animateLayoutChanges="true">
-
-  <com.google.android.material.appbar.AppBarLayout
-    android:id="@+id/editor_appBarLayout"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:id="@+id/realContainer"
     android:layout_width="match_parent"
-    android:layout_height="wrap_content"
-    android:background="@android:color/transparent"
-    android:fitsSystemWindows="false"
-    app:layout_behavior="com.google.android.material.appbar.AppBarLayout$Behavior">
+    android:layout_height="match_parent"
+    android:animateLayoutChanges="true">
+
+  <!-- ========================================================================= -->
+  <!-- HAUPT-APPBAR: Toolbar + Build Control Bar + Tabs                          -->
+  <!-- ========================================================================= -->
+  <com.google.android.material.appbar.AppBarLayout
+      android:id="@+id/editor_appBarLayout"
+      android:layout_width="match_parent"
+      android:layout_height="wrap_content"
+      android:background="@android:color/transparent"
+      android:fitsSystemWindows="false"
+      app:layout_behavior="com.google.android.material.appbar.AppBarLayout$Behavior">
 
     <com.itsaky.androidide.ui.ExtendedMenuToolbar
-      android:id="@+id/editor_toolbar"
-      android:layout_width="match_parent"
-      android:layout_height="wrap_content"
-      android:elevation="10dp" />
+        android:id="@+id/editor_toolbar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:elevation="10dp" />
+
+    <!-- Build Page Control Bar: Bleibt jetzt immer unter der Toolbar -->
+    <LinearLayout
+        android:id="@+id/editor_build_control_bar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="8dp"
+        android:paddingEnd="8dp"
+        android:paddingBottom="4dp">
+
+      <Button
+          android:id="@+id/btn_toggle_ai_split_panel"
+          style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+          android:layout_width="wrap_content"
+          android:layout_height="36dp"
+          android:insetTop="0dp"
+          android:insetBottom="0dp"
+          android:minHeight="36dp"
+          android:paddingStart="10dp"
+          android:paddingEnd="10dp"
+          android:text="📋 AI Window"
+          android:textSize="11sp" />
+
+      <Button
+          android:id="@+id/btn_build_and_run_labeled"
+          android:layout_width="wrap_content"
+          android:layout_height="36dp"
+          android:layout_marginStart="8dp"
+          android:backgroundTint="#2E7D32"
+          android:insetTop="0dp"
+          android:insetBottom="0dp"
+          android:minHeight="36dp"
+          android:paddingStart="12dp"
+          android:paddingEnd="12dp"
+          android:text="▶ Build &amp; Run"
+          android:textColor="#FFFFFF"
+          android:textSize="11sp" />
+
+      <Button
+          android:id="@+id/btn_stop_build_labeled"
+          android:layout_width="wrap_content"
+          android:layout_height="36dp"
+          android:layout_marginStart="8dp"
+          android:backgroundTint="#D32F2F"
+          android:insetTop="0dp"
+          android:insetBottom="0dp"
+          android:minHeight="36dp"
+          android:paddingStart="12dp"
+          android:paddingEnd="12dp"
+          android:text="■ Stop Build"
+          android:textColor="#FFFFFF"
+          android:textSize="11sp" />
+    </LinearLayout>
 
     <com.google.android.material.progressindicator.LinearProgressIndicator
-      android:id="@+id/progress_indicator"
-      android:layout_width="match_parent"
-      android:layout_height="wrap_content"
-      android:indeterminate="true" />
+        android:id="@+id/progress_indicator"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:indeterminate="true" />
 
+    <!-- Build Tabs (App Logs, Build Output etc.) - Jetzt immer zugänglich -->
     <com.google.android.material.tabs.TabLayout
-      android:id="@+id/tabs"
-      style="@style/AppTheme.TabLayout"
-      android:layout_width="match_parent"
-      android:layout_height="wrap_content"
-      app:tabGravity="start" />
+        android:id="@+id/tabs"
+        style="@style/AppTheme.TabLayout"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        app:tabGravity="start" />
 
   </com.google.android.material.appbar.AppBarLayout>
 
+  <!-- ========================================================================= -->
+  <!-- EDITOR & BUILD CONTAINER (Rechter Bereich, der verkleinert wird)          -->
+  <!-- ========================================================================= -->
   <ViewFlipper
-    android:id="@+id/view_container"
-    android:layout_width="match_parent"
-    android:layout_height="match_parent"
-    android:layout_marginBottom="16dp"
-    app:layout_behavior="com.google.android.material.appbar.AppBarLayout$ScrollingViewBehavior">
+      android:id="@+id/view_container"
+      android:layout_width="match_parent"
+      android:layout_height="match_parent"
+      android:layout_marginBottom="16dp"
+      app:layout_behavior="com.google.android.material.appbar.AppBarLayout$ScrollingViewBehavior">
 
     <!--Views in this flipper are dynamically added and must be instances of CodeEditorView-->
     <ViewFlipper
-      android:id="@+id/editor_container"
-      android:layout_width="match_parent"
-      android:layout_height="match_parent"
-      android:layout_marginBottom="@dimen/editor_sheet_peek_height" />
+        android:id="@+id/editor_container"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:layout_marginBottom="@dimen/editor_sheet_peek_height" />
 
     <androidx.constraintlayout.widget.ConstraintLayout
-      android:layout_width="match_parent"
-      android:layout_height="match_parent">
+        android:layout_width="match_parent"
+        android:layout_height="match_parent">
 
       <TextView
-        android:id="@+id/no_editor_title"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:text="@string/app_name"
-        android:textAppearance="@style/TextAppearance.Material3.TitleLarge"
-        android:textColor="?attr/colorOnSurface"
-        app:layout_constraintBottom_toBottomOf="parent"
-        app:layout_constraintEnd_toEndOf="parent"
-        app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toTopOf="parent"
-        app:layout_constraintVertical_bias="0.4" />
+          android:id="@+id/no_editor_title"
+          android:layout_width="wrap_content"
+          android:layout_height="wrap_content"
+          android:text="@string/app_name"
+          android:textAppearance="@style/TextAppearance.Material3.TitleLarge"
+          android:textColor="?attr/colorOnSurface"
+          app:layout_constraintBottom_toBottomOf="parent"
+          app:layout_constraintEnd_toEndOf="parent"
+          app:layout_constraintStart_toStartOf="parent"
+          app:layout_constraintTop_toTopOf="parent"
+          app:layout_constraintVertical_bias="0.4" />
 
       <TextView
-        android:id="@+id/no_editor_summary"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="8dp"
-        android:gravity="center"
-        android:textAppearance="@style/TextAppearance.Material3.BodyMedium"
-        android:textColor="?attr/colorSecondaryVariant"
-        android:textSize="13sp"
-        app:layout_constraintEnd_toEndOf="@id/no_editor_title"
-        app:layout_constraintStart_toStartOf="@id/no_editor_title"
-        app:layout_constraintTop_toBottomOf="@+id/no_editor_title"
-        tools:text="Open right drawer for files\nSwipe from bottom for build output" />
+          android:id="@+id/no_editor_summary"
+          android:layout_width="wrap_content"
+          android:layout_height="wrap_content"
+          android:layout_marginTop="8dp"
+          android:gravity="center"
+          android:textAppearance="@style/TextAppearance.Material3.BodyMedium"
+          android:textColor="?attr/colorSecondaryVariant"
+          android:textSize="13sp"
+          app:layout_constraintEnd_toEndOf="@id/no_editor_title"
+          app:layout_constraintStart_toStartOf="@id/no_editor_title"
+          app:layout_constraintTop_toBottomOf="@+id/no_editor_title"
+          tools:text="Open right drawer for files\nSwipe from bottom for build output" />
 
     </androidx.constraintlayout.widget.ConstraintLayout>
 
   </ViewFlipper>
 
   <com.itsaky.androidide.ui.EditorBottomSheet
-    android:id="@+id/bottom_sheet"
-    android:layout_width="match_parent"
-    android:layout_height="match_parent"
-    app:behavior_hideable="false"
-    app:behavior_peekHeight="@dimen/editor_sheet_peek_height"
-    app:layout_behavior="com.google.android.material.bottomsheet.BottomSheetBehavior" />
+      android:id="@+id/bottom_sheet"
+      android:layout_width="match_parent"
+      android:layout_height="match_parent"
+      app:behavior_hideable="false"
+      app:behavior_peekHeight="@dimen/editor_sheet_peek_height"
+      app:layout_behavior="com.google.android.material.bottomsheet.BottomSheetBehavior" />
 
   <include
-    android:id="@+id/diagnosticInfo"
-    layout="@layout/layout_diagnostic_info" />
+      android:id="@+id/diagnosticInfo"
+      layout="@layout/layout_diagnostic_info" />
+
+  <!-- ========================================================================= -->
+  <!-- LEFT COLLAPSIBLE AI PANEL (Setup | Log | Result)                          -->
+  <!-- ========================================================================= -->
+  <com.google.android.material.card.MaterialCardView
+      android:id="@+id/ai_split_panel"
+      android:layout_width="240dp"
+      android:layout_height="match_parent"
+      android:layout_gravity="start"
+      android:visibility="gone"
+      app:cardBackgroundColor="?attr/colorSurface"
+      app:cardCornerRadius="0dp"
+      app:cardElevation="14dp"
+      app:strokeColor="?attr/colorOutline"
+      app:strokeWidth="1dp">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:orientation="vertical"
+        android:paddingTop="28dp">
+
+      <!-- Header: Tap to expand/collapse AI Panel, or ✕ to hide completely -->
+      <LinearLayout
+          android:id="@+id/ai_split_header"
+          android:layout_width="match_parent"
+          android:layout_height="wrap_content"
+          android:background="?attr/colorSurfaceVariant"
+          android:gravity="center_vertical"
+          android:orientation="horizontal"
+          android:paddingStart="8dp"
+          android:paddingEnd="4dp"
+          android:paddingTop="4dp"
+          android:paddingBottom="4dp">
+
+        <TextView
+            android:id="@+id/ai_split_title"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:text="Result ▶"
+            android:textAppearance="?attr/textAppearanceSubtitle2"
+            android:textStyle="bold" />
+
+        <Button
+            android:id="@+id/ai_split_copy_btn"
+            style="@style/Widget.MaterialComponents.Button.TextButton"
+            android:layout_width="wrap_content"
+            android:layout_height="32dp"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
+            android:minWidth="0dp"
+            android:minHeight="0dp"
+            android:paddingStart="6dp"
+            android:paddingEnd="6dp"
+            android:text="📋 Copy"
+            android:textSize="11sp" />
+
+        <Button
+            android:id="@+id/ai_split_close_btn"
+            style="@style/Widget.MaterialComponents.Button.TextButton"
+            android:layout_width="32dp"
+            android:layout_height="32dp"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
+            android:minWidth="0dp"
+            android:minHeight="0dp"
+            android:padding="0dp"
+            android:text="✕" />
+      </LinearLayout>
+
+      <!-- Trio of Setup | Log | Result Tabs -->
+      <com.google.android.material.tabs.TabLayout
+          android:id="@+id/ai_split_tabs"
+          style="@style/Widget.MaterialComponents.TabLayout"
+          android:layout_width="match_parent"
+          android:layout_height="38dp"
+          android:visibility="gone"
+          app:tabGravity="fill"
+          app:tabMode="fixed">
+
+        <com.google.android.material.tabs.TabItem
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Setup" />
+
+        <com.google.android.material.tabs.TabItem
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Log" />
+
+        <com.google.android.material.tabs.TabItem
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Result" />
+      </com.google.android.material.tabs.TabLayout>
+
+      <!-- Setup Tab Content inside Side Panel -->
+      <LinearLayout
+          android:id="@+id/ai_split_setup_container"
+          android:layout_width="match_parent"
+          android:layout_height="wrap_content"
+          android:orientation="vertical"
+          android:padding="10dp"
+          android:visibility="gone">
+
+        <Button
+            android:id="@+id/ai_split_open_full_setup_btn"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="🛠️ Open Full AI Setup Dialog" />
+
+        <Button
+            android:id="@+id/ai_split_stop_ai_btn"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:backgroundTint="#D32F2F"
+            android:text="■ Stop AI Generation"
+            android:textColor="#FFFFFF" />
+      </LinearLayout>
+
+      <!-- Log / Result Scroll Content -->
+      <androidx.core.widget.NestedScrollView
+          android:id="@+id/ai_split_scroll"
+          android:layout_width="match_parent"
+          android:layout_height="0dp"
+          android:layout_weight="1"
+          android:fillViewport="true">
+
+        <TextView
+            android:id="@+id/ai_split_content_text"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:fontFamily="monospace"
+            android:padding="10dp"
+            android:text="No AI conclusion or logs yet."
+            android:textIsSelectable="true"
+            android:textSize="12sp" />
+      </androidx.core.widget.NestedScrollView>
+    </LinearLayout>
+  </com.google.android.material.card.MaterialCardView>
+
+  <!-- ========================================================================= -->
+  <!-- COMPACT RIGHT FOLDED BUILD BUTTON                                         -->
+  <!-- ========================================================================= -->
+  <com.google.android.material.card.MaterialCardView
+      android:id="@+id/build_peek_overlay"
+      android:layout_width="44dp"
+      android:layout_height="match_parent"
+      android:layout_gravity="end"
+      android:clickable="true"
+      android:focusable="true"
+      android:visibility="gone"
+      app:cardBackgroundColor="?attr/colorSurfaceVariant"
+      app:cardCornerRadius="0dp"
+      app:cardElevation="16dp"
+      app:strokeColor="?attr/colorPrimary"
+      app:strokeWidth="1dp">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:gravity="center"
+        android:orientation="vertical">
+
+      <TextView
+          android:layout_width="wrap_content"
+          android:layout_height="wrap_content"
+          android:gravity="center"
+          android:text="◀\n🛠️"
+          android:textAlignment="center"
+          android:textColor="?attr/colorPrimary"
+          android:textSize="14sp"
+          android:textStyle="bold" />
+    </LinearLayout>
+  </com.google.android.material.card.MaterialCardView>
 
 </androidx.coordinatorlayout.widget.CoordinatorLayout>

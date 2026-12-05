@@ -1,0 +1,607 @@
+package com.itsaky.androidide.dialogs.ai
+
+import android.content.Context
+import android.content.SharedPreferences
+import com.itsaky.androidide.dialogs.GeminiHelper.Companion.DEFAULT_GEMINI_MODEL
+import com.itsaky.androidide.dialogs.GeminiHelper.Companion.PROVIDER_GOOGLE
+import org.json.JSONArray
+import org.json.JSONObject
+
+enum class ExecutionMode {
+    BROWSER_SUBSCRIPTION,
+    API
+}
+
+enum class BrowserProvider(
+    val displayName: String,
+    val shortName: String,
+    val url: String,
+    val tipTitle: String,
+    val tipBody: String,
+    val supportsStructuredOutputSchema: Boolean = false,
+    val knownAppPackages: List<String> = emptyList(),
+    val isCopyOnly: Boolean = false
+) {
+    GEMINI_APP(
+        displayName = "Gemini App",
+        shortName = "Gemini",
+        url = "https://gemini.google.com/app",
+        tipTitle = "Gemini Tip",
+        tipBody = "Prompt copies automatically. Paste in Gemini, pick Thinking High (e.g., Argon), and copy the ===APPCODER_START=== block back.",
+        knownAppPackages = listOf("com.google.android.apps.bard")
+    ),
+    AI_STUDIO(
+        displayName = "Google AI Studio",
+        shortName = "AI Studio",
+        url = "https://aistudio.google.com/",
+        tipTitle = "AI Studio Tip",
+        tipBody = "Paste directly for === markers, or enable Structured Outputs and paste the JSON Schema below.",
+        supportsStructuredOutputSchema = true
+    ),
+    OPENAI(
+        displayName = "ChatGPT (OpenAI)",
+        shortName = "ChatGPT",
+        url = "https://chatgpt.com/",
+        tipTitle = "ChatGPT Tip",
+        tipBody = "Prompt copies automatically. Paste in ChatGPT and copy the ===APPCODER_START=== ... ===APPCODER_END=== block back.",
+        knownAppPackages = listOf("com.openai.chatgpt")
+    ),
+    ANTHROPIC(
+        displayName = "Claude (Anthropic)",
+        shortName = "Claude",
+        url = "https://claude.ai/",
+        tipTitle = "Claude Tip",
+        tipBody = "Prompt copies automatically. Paste in Claude and copy the raw ===APPCODER_START=== ... ===APPCODER_END=== text back.",
+        knownAppPackages = listOf("com.anthropic.claude")
+    ),
+    GENERAL(
+        displayName = "General (Any Chat — Copy Only)",
+        shortName = "Any Chat",
+        url = "",
+        tipTitle = "General Mode (Copy Only)",
+        tipBody = "Copies the complete formatted prompt to your clipboard without opening any app. Paste into any AI chat you want, then paste the ===APPCODER_START=== reply back.",
+        isCopyOnly = true
+    )
+}
+
+data class VersionTextState(
+    val description: String = "",
+    val pastedResponse: String = "",
+    val errorText: String = ""
+)
+
+data class PersistedBatchState(
+    val completedBatches: Int,
+    val nextBatchNumber: Int,
+    val appliedFilesSoFar: List<String>,
+    val remainingFiles: List<String>,
+    val batchOutputs: List<String> = emptyList()
+)
+
+enum class BatchSizePreset(
+    val shortLabel: String,
+    val dropdownLabel: String,
+    val description: String,
+    val maxFiles: Int,
+    val maxLines: Int,
+    val tokenHint: String,
+    val isOneShot: Boolean = false
+) {
+    ONE_SHOT(
+        shortLabel = "One-Shot",
+        dropdownLabel = "One-Shot / Whole App (Default — All files at once)",
+        description = "Default & simplest workflow: requests the entire app in a single reply. Only lower this if your model times out or cuts off mid-file.",
+        maxFiles = 999,
+        maxLines = 9999,
+        tokenHint = "No soft limit",
+        isOneShot = true
+    ),
+    LARGE(
+        shortLabel = "Large",
+        dropdownLabel = "Large (~10 files, ~900 lines)",
+        description = "Splits very large apps into fewer batches.",
+        maxFiles = 10,
+        maxLines = 900,
+        tokenHint = "~9,000–12,000 tokens"
+    ),
+    MEDIUM(
+        shortLabel = "Medium",
+        dropdownLabel = "Medium (~6 files, ~500 lines)",
+        description = "Balanced batch size when One-Shot hits output limits or timeouts.",
+        maxFiles = 6,
+        maxLines = 500,
+        tokenHint = "~5,000–7,000 tokens"
+    ),
+    SMALL(
+        shortLabel = "Small",
+        dropdownLabel = "Small / Safe (~3 files, ~250 lines)",
+        description = "Lowest timeout risk, more requests. Best when a model frequently times out or truncates code.",
+        maxFiles = 3,
+        maxLines = 250,
+        tokenHint = "~2,500–3,500 tokens"
+    )
+}
+
+class AppCoderSettingsStore(context: Context) {
+
+    companion object {
+        const val PREFS_NAME = "GeminiPrefs_AppCoder_VM"
+
+        const val VERSION_DRAFT = "_draft"
+        const val VERSION_TEMP_FAILED = "_temp_failed"
+
+        private const val PREFIX_HINT_DISMISSED = "ac_hint_dismissed_"
+
+        private const val KEY_BATCH_SIZE_PRESET = "appcoder_batch_size_preset"
+
+        private const val KEY_ONBOARDING_DONE = "appcoder_onboarding_done"
+        private const val KEY_EXECUTION_MODE = "appcoder_execution_mode"
+        private const val KEY_BROWSER_PROVIDER = "appcoder_browser_provider"
+        private const val KEY_LAST_APP_NAME = "appcoder_last_app_name"
+
+        private const val PREFIX_DESC = "ac_vdesc_"
+        private const val PREFIX_PASTE = "ac_vpaste_"
+        private const val PREFIX_ERROR = "ac_verr_"
+        private const val PREFIX_BATCH = "ac_vbatch_"
+        private const val PREFIX_HAS_TEMP_FAILED = "ac_has_temp_failed_"
+        private const val PREFIX_LAST_VERSION = "ac_last_ver_"
+        private const val PREFIX_DRAFT_BASE = "ac_draft_base_"
+
+        private const val KEY_LEGACY_GOOGLE_API_KEY = "gemini_api_key_vm"
+        private const val KEY_SELECTED_PROVIDER = "selected_provider_vm"
+        private const val KEY_SELECTED_MODEL = "gemini_selected_model_vm"
+        private const val KEY_DEV_BUILD_ENABLED = "dev_build_enabled"
+
+        private const val KEY_USE_CUSTOM_MODEL = "appcoder_use_custom_model"
+        private const val KEY_CUSTOM_MODEL_PREFIX = "appcoder_custom_model_"
+        private const val KEY_PROVIDER_MODEL_PREFIX = "appcoder_provider_model_"
+        private const val KEY_LIVE_MODELS_CACHE_PREFIX = "appcoder_live_models_"
+        private const val KEY_FREE_PROVIDERS_ONLY = "appcoder_free_providers_only"
+        private const val KEY_FREE_MODELS_ONLY = "appcoder_free_models_only"
+        private const val KEY_AUTO_DOWNGRADE = "appcoder_auto_downgrade"
+        private const val KEY_AUTO_FIX = "appcoder_auto_fix"
+    }
+
+
+
+    private val prefs: SharedPreferences =
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    var onboardingCompleted: Boolean
+        get() = prefs.getBoolean(KEY_ONBOARDING_DONE, false)
+        set(value) = prefs.edit().putBoolean(KEY_ONBOARDING_DONE, value).apply()
+
+    var executionMode: ExecutionMode
+        get() = runCatching {
+            ExecutionMode.valueOf(
+                prefs.getString(KEY_EXECUTION_MODE, ExecutionMode.BROWSER_SUBSCRIPTION.name)!!
+            )
+        }.getOrDefault(ExecutionMode.BROWSER_SUBSCRIPTION)
+        set(value) = prefs.edit().putString(KEY_EXECUTION_MODE, value.name).apply()
+
+    var browserProvider: BrowserProvider
+        get() = runCatching {
+            BrowserProvider.valueOf(
+                prefs.getString(KEY_BROWSER_PROVIDER, BrowserProvider.GEMINI_APP.name)!!
+            )
+        }.getOrDefault(BrowserProvider.GEMINI_APP)
+        set(value) = prefs.edit().putString(KEY_BROWSER_PROVIDER, value.name).apply()
+
+    var lastAppName: String
+        get() = prefs.getString(KEY_LAST_APP_NAME, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_LAST_APP_NAME, value).apply()
+
+
+    fun isHintDismissed(hintId: String): Boolean =
+        prefs.getBoolean("$PREFIX_HINT_DISMISSED$hintId", false)
+
+    fun setHintDismissed(hintId: String, dismissed: Boolean) {
+        prefs.edit().putBoolean("$PREFIX_HINT_DISMISSED$hintId", dismissed).apply()
+    }
+
+    fun dismissedHintCount(): Int =
+        prefs.all.keys.count { key ->
+            key.startsWith(PREFIX_HINT_DISMISSED) && prefs.getBoolean(key, false)
+        }
+
+    fun resetAllHints(): Int {
+        val dismissedKeys = prefs.all.keys.filter { key ->
+            key.startsWith(PREFIX_HINT_DISMISSED) && prefs.getBoolean(key, false)
+        }
+        val editor = prefs.edit()
+        dismissedKeys.forEach { editor.remove(it) }
+        editor.apply()
+        return dismissedKeys.size
+    }
+
+    fun renameAppState(oldAppName: String, newAppName: String) {
+        if (oldAppName.isBlank() || newAppName.isBlank()) return
+        val oldSlug = appSlug(oldAppName)
+        val newSlug = appSlug(newAppName)
+        if (oldSlug == newSlug) return
+
+        val editor = prefs.edit()
+        for ((key, value) in prefs.all) {
+            val newKey = when {
+                key.startsWith("${PREFIX_DESC}${oldSlug}__") -> key.replaceFirst("${PREFIX_DESC}${oldSlug}__", "${PREFIX_DESC}${newSlug}__")
+                key.startsWith("${PREFIX_PASTE}${oldSlug}__") -> key.replaceFirst("${PREFIX_PASTE}${oldSlug}__", "${PREFIX_PASTE}${newSlug}__")
+                key.startsWith("${PREFIX_ERROR}${oldSlug}__") -> key.replaceFirst("${PREFIX_ERROR}${oldSlug}__", "${PREFIX_ERROR}${newSlug}__")
+                key.startsWith("${PREFIX_BATCH}${oldSlug}__") -> key.replaceFirst("${PREFIX_BATCH}${oldSlug}__", "${PREFIX_BATCH}${newSlug}__")
+                key == "${PREFIX_HAS_TEMP_FAILED}$oldSlug" -> "${PREFIX_HAS_TEMP_FAILED}$newSlug"
+                key == "${PREFIX_LAST_VERSION}$oldSlug" -> "${PREFIX_LAST_VERSION}$newSlug"
+                key == "${PREFIX_DRAFT_BASE}$oldSlug" -> "${PREFIX_DRAFT_BASE}$newSlug"
+                else -> null
+            }
+            if (newKey != null) {
+                when (value) {
+                    is String -> editor.putString(newKey, value)
+                    is Boolean -> editor.putBoolean(newKey, value)
+                }
+                editor.remove(key)
+            }
+        }
+        editor.putString(KEY_LAST_APP_NAME, newAppName).apply()
+    }
+
+    // =========================================================================
+    // Per-(App, Version) Persistent Inputs & Persistent Multi-Batch State
+    // =========================================================================
+
+    private fun appSlug(appName: String): String =
+        appName.trim().lowercase().replace(Regex("[^a-z0-9]"), "_").ifBlank { "_default" }
+
+    private fun slotKey(appName: String, versionKey: String): String {
+        val ver = versionKey.trim().lowercase().replace(Regex("[^a-z0-9_]"), "_").ifBlank { VERSION_DRAFT }
+        return "${appSlug(appName)}__$ver"
+    }
+
+    fun getVersionState(appName: String, versionKey: String): VersionTextState {
+        val k = slotKey(appName, versionKey)
+        return VersionTextState(
+            description = prefs.getString("$PREFIX_DESC$k", "") ?: "",
+            pastedResponse = prefs.getString("$PREFIX_PASTE$k", "") ?: "",
+            errorText = prefs.getString("$PREFIX_ERROR$k", "") ?: ""
+        )
+    }
+
+    fun setVersionDescription(appName: String, versionKey: String, text: String) {
+        val k = slotKey(appName, versionKey)
+        prefs.edit().putString("$PREFIX_DESC$k", text).apply()
+    }
+
+    fun setVersionPastedResponse(appName: String, versionKey: String, text: String) {
+        val k = slotKey(appName, versionKey)
+        prefs.edit().putString("$PREFIX_PASTE$k", text).apply()
+    }
+
+    fun setVersionError(appName: String, versionKey: String, text: String) {
+        val k = slotKey(appName, versionKey)
+        prefs.edit().putString("$PREFIX_ERROR$k", text).apply()
+    }
+
+    fun getBatchState(appName: String, versionKey: String): PersistedBatchState? {
+        val raw = prefs.getString("$PREFIX_BATCH${slotKey(appName, versionKey)}", null) ?: return null
+        return runCatching {
+            val json = JSONObject(raw)
+            val applied = mutableListOf<String>()
+            val appliedArr = json.optJSONArray("applied")
+            if (appliedArr != null) {
+                for (i in 0 until appliedArr.length()) {
+                    val item = appliedArr.optString(i, "")
+                    if (item.isNotBlank()) applied.add(item)
+                }
+            }
+            val remaining = mutableListOf<String>()
+            val remArr = json.optJSONArray("remaining")
+            if (remArr != null) {
+                for (i in 0 until remArr.length()) {
+                    val item = remArr.optString(i, "")
+                    if (item.isNotBlank()) remaining.add(item)
+                }
+            }
+            val outputs = mutableListOf<String>()
+            val outArr = json.optJSONArray("outputs")
+            if (outArr != null) {
+                for (i in 0 until outArr.length()) {
+                    outputs.add(outArr.optString(i, ""))
+                }
+            }
+            val completed = json.optInt("completed", 0).coerceAtLeast(0)
+            val nextBatch = json.optInt("nextBatch", completed + 1).coerceAtLeast(1)
+            PersistedBatchState(
+                completedBatches = completed,
+                nextBatchNumber = nextBatch,
+                appliedFilesSoFar = applied,
+                remainingFiles = remaining,
+                batchOutputs = outputs
+            )
+        }.getOrNull()
+    }
+
+    fun saveBatchState(appName: String, versionKey: String, state: PersistedBatchState?) {
+        val key = "$PREFIX_BATCH${slotKey(appName, versionKey)}"
+        val editor = prefs.edit()
+        if (state == null) {
+            editor.remove(key)
+        } else {
+            val cappedOutputs = state.batchOutputs.map { it.take(40_000) }
+            val json = JSONObject().apply {
+                put("completed", state.completedBatches)
+                put("nextBatch", state.nextBatchNumber)
+                put("applied", JSONArray(state.appliedFilesSoFar))
+                put("remaining", JSONArray(state.remainingFiles))
+                put("outputs", JSONArray(cappedOutputs))
+            }
+            editor.putString(key, json.toString())
+        }
+        editor.apply()
+    }
+
+    fun clearVersionState(appName: String, versionKey: String) {
+        val k = slotKey(appName, versionKey)
+        prefs.edit()
+            .remove("$PREFIX_DESC$k")
+            .remove("$PREFIX_PASTE$k")
+            .remove("$PREFIX_ERROR$k")
+            .remove("$PREFIX_BATCH$k")
+            .apply()
+    }
+
+    fun hasDraftContent(appName: String): Boolean {
+        if (appName.isBlank()) return false
+        val state = getVersionState(appName, VERSION_DRAFT)
+        return state.description.isNotBlank() ||
+                state.pastedResponse.isNotBlank() ||
+                state.errorText.isNotBlank() ||
+                getBatchState(appName, VERSION_DRAFT) != null
+    }
+
+    fun hasTempFailedVersion(appName: String): Boolean {
+        if (appName.isBlank()) return false
+        return prefs.getBoolean("$PREFIX_HAS_TEMP_FAILED${appSlug(appName)}", false)
+    }
+
+    fun getLastSelectedVersion(appName: String): String? {
+        if (appName.isBlank()) return null
+        return prefs.getString("$PREFIX_LAST_VERSION${appSlug(appName)}", null)
+    }
+
+    fun setLastSelectedVersion(appName: String, versionKey: String) {
+        if (appName.isBlank()) return
+        prefs.edit().putString("$PREFIX_LAST_VERSION${appSlug(appName)}", versionKey).apply()
+    }
+
+    fun getDraftBaseVersion(appName: String): String? {
+        if (appName.isBlank()) return null
+        return prefs.getString("$PREFIX_DRAFT_BASE${appSlug(appName)}", null)
+    }
+
+    fun setDraftBaseVersion(appName: String, baseVersionKey: String?) {
+        if (appName.isBlank()) return
+        val editor = prefs.edit()
+        if (baseVersionKey.isNullOrBlank()) {
+            editor.remove("$PREFIX_DRAFT_BASE${appSlug(appName)}")
+        } else {
+            editor.putString("$PREFIX_DRAFT_BASE${appSlug(appName)}", baseVersionKey)
+        }
+        editor.apply()
+    }
+
+    fun markTempFailedVersion(appName: String, errorText: String) {
+        if (appName.isBlank()) return
+        val slug = appSlug(appName)
+        val draft = getVersionState(appName, VERSION_DRAFT)
+        val existingFailed = getVersionState(appName, VERSION_TEMP_FAILED)
+        val carriedBatch = getBatchState(appName, VERSION_DRAFT) ?: getBatchState(appName, VERSION_TEMP_FAILED)
+
+        val finalDesc = draft.description.ifBlank { existingFailed.description }
+        val finalPaste = draft.pastedResponse.ifBlank { existingFailed.pastedResponse }
+
+        val failedKey = slotKey(appName, VERSION_TEMP_FAILED)
+        val draftKey = slotKey(appName, VERSION_DRAFT)
+        prefs.edit()
+            .putString("$PREFIX_DESC$failedKey", finalDesc)
+            .putString("$PREFIX_PASTE$failedKey", finalPaste)
+            .putString("$PREFIX_ERROR$failedKey", errorText)
+            .putBoolean("$PREFIX_HAS_TEMP_FAILED$slug", true)
+            .putString("$PREFIX_LAST_VERSION$slug", VERSION_TEMP_FAILED)
+            .remove("$PREFIX_DESC$draftKey")
+            .remove("$PREFIX_PASTE$draftKey")
+            .remove("$PREFIX_ERROR$draftKey")
+            .remove("$PREFIX_BATCH$draftKey")
+            .apply()
+
+        saveBatchState(appName, VERSION_TEMP_FAILED, carriedBatch)
+    }
+
+    fun clearTempFailedVersion(appName: String) {
+        if (appName.isBlank()) return
+        val slug = appSlug(appName)
+        clearVersionState(appName, VERSION_TEMP_FAILED)
+        prefs.edit()
+            .putBoolean("$PREFIX_HAS_TEMP_FAILED$slug", false)
+            .apply()
+    }
+
+    fun promoteDraftToVerifiedVersion(appName: String, verifiedVersionKey: String) {
+        if (appName.isBlank() || verifiedVersionKey.isBlank()) return
+        val slug = appSlug(appName)
+        val draft = getVersionState(appName, VERSION_DRAFT)
+        val failed = getVersionState(appName, VERSION_TEMP_FAILED)
+
+        val finalDesc = draft.description.ifBlank { failed.description }
+        val finalPaste = draft.pastedResponse.ifBlank { failed.pastedResponse }
+
+        val targetKey = slotKey(appName, verifiedVersionKey)
+        val draftKey = slotKey(appName, VERSION_DRAFT)
+        val failedKey = slotKey(appName, VERSION_TEMP_FAILED)
+
+        prefs.edit()
+            .putString("$PREFIX_DESC$targetKey", finalDesc)
+            .putString("$PREFIX_PASTE$targetKey", finalPaste)
+            .putString("$PREFIX_ERROR$targetKey", "")
+            .remove("$PREFIX_BATCH$targetKey")
+            .putBoolean("$PREFIX_HAS_TEMP_FAILED$slug", false)
+            .putString("$PREFIX_LAST_VERSION$slug", verifiedVersionKey)
+            .remove("$PREFIX_DRAFT_BASE$slug")
+            .remove("$PREFIX_DESC$draftKey")
+            .remove("$PREFIX_PASTE$draftKey")
+            .remove("$PREFIX_ERROR$draftKey")
+            .remove("$PREFIX_BATCH$draftKey")
+            .remove("$PREFIX_DESC$failedKey")
+            .remove("$PREFIX_PASTE$failedKey")
+            .remove("$PREFIX_ERROR$failedKey")
+            .remove("$PREFIX_BATCH$failedKey")
+            .apply()
+    }
+
+    var lastErrorText: String
+        get() {
+            val app = lastAppName
+            val ver = getLastSelectedVersion(app) ?: VERSION_DRAFT
+            return getVersionState(app, ver).errorText
+        }
+        set(value) {
+            val app = lastAppName
+            val ver = getLastSelectedVersion(app) ?: VERSION_DRAFT
+            setVersionError(app, ver, value)
+        }
+
+    // =========================================================================
+    // API & Advanced Settings
+    // =========================================================================
+
+    var selectedApiProvider: String
+        get() = prefs.getString(KEY_SELECTED_PROVIDER, PROVIDER_GOOGLE) ?: PROVIDER_GOOGLE
+        set(value) = prefs.edit().putString(KEY_SELECTED_PROVIDER, value).apply()
+
+    var selectedApiModel: String
+        get() = prefs.getString(KEY_SELECTED_MODEL, DEFAULT_GEMINI_MODEL) ?: DEFAULT_GEMINI_MODEL
+        set(value) = prefs.edit().putString(KEY_SELECTED_MODEL, value).apply()
+
+    var useCustomModel: Boolean
+        get() = prefs.getBoolean(KEY_USE_CUSTOM_MODEL, false)
+        set(value) = prefs.edit().putBoolean(KEY_USE_CUSTOM_MODEL, value).apply()
+
+    var freeProvidersOnly: Boolean
+        get() = prefs.getBoolean(KEY_FREE_PROVIDERS_ONLY, true)
+        set(value) = prefs.edit().putBoolean(KEY_FREE_PROVIDERS_ONLY, value).apply()
+
+    var freeModelsOnly: Boolean
+        get() = prefs.getBoolean(KEY_FREE_MODELS_ONLY, true)
+        set(value) = prefs.edit().putBoolean(KEY_FREE_MODELS_ONLY, value).apply()
+
+    var autoDowngradeEnabled: Boolean
+        get() = prefs.getBoolean(KEY_AUTO_DOWNGRADE, true)
+        set(value) = prefs.edit().putBoolean(KEY_AUTO_DOWNGRADE, value).apply()
+
+    var autoFixEnabled: Boolean
+        get() = prefs.getBoolean(KEY_AUTO_FIX, false)
+        set(value) = prefs.edit().putBoolean(KEY_AUTO_FIX, value).apply()
+
+    var batchSizePreset: BatchSizePreset
+        get() = runCatching {
+            BatchSizePreset.valueOf(
+                prefs.getString(KEY_BATCH_SIZE_PRESET, BatchSizePreset.ONE_SHOT.name)!!
+            )
+        }.getOrDefault(BatchSizePreset.ONE_SHOT)
+        set(value) = prefs.edit().putString(KEY_BATCH_SIZE_PRESET, value.name).apply()
+
+    var devBuildEnabled: Boolean
+        get() = prefs.getBoolean(KEY_DEV_BUILD_ENABLED, true)
+        set(value) = prefs.edit().putBoolean(KEY_DEV_BUILD_ENABLED, value).apply()
+
+    private fun providerSlug(provider: String): String =
+        provider.lowercase().replace(Regex("[^a-z0-9]"), "_")
+
+    fun getApiKeyForProvider(provider: String): String {
+        val specific = prefs.getString("api_key_${providerSlug(provider)}", null)
+        if (!specific.isNullOrBlank()) return specific
+        return if (provider == PROVIDER_GOOGLE) {
+            prefs.getString(KEY_LEGACY_GOOGLE_API_KEY, "") ?: ""
+        } else ""
+    }
+
+    fun setApiKeyForProvider(provider: String, apiKey: String) {
+        val trimmed = apiKey.trim()
+        prefs.edit()
+            .putString("api_key_${providerSlug(provider)}", trimmed)
+            .apply {
+                if (provider == PROVIDER_GOOGLE) putString(KEY_LEGACY_GOOGLE_API_KEY, trimmed)
+            }
+            .apply()
+    }
+
+    fun getCustomModelForProvider(provider: String): String =
+        prefs.getString("$KEY_CUSTOM_MODEL_PREFIX${providerSlug(provider)}", "") ?: ""
+
+    fun setCustomModelForProvider(provider: String, customModelId: String) {
+        prefs.edit()
+            .putString("$KEY_CUSTOM_MODEL_PREFIX${providerSlug(provider)}", customModelId.trim())
+            .apply()
+    }
+
+    /**
+     * Single source of truth for the exact model that will be sent to the API.
+     */
+    fun getEffectiveApiModel(provider: String = selectedApiProvider): String {
+        if (useCustomModel) {
+            val custom = getCustomModelForProvider(provider)
+            if (custom.isNotBlank()) return custom
+        }
+        val perProvider = prefs.getString("$KEY_PROVIDER_MODEL_PREFIX${providerSlug(provider)}", "")
+        if (!perProvider.isNullOrBlank()) return perProvider
+        return selectedApiModel.ifBlank { DEFAULT_GEMINI_MODEL }
+    }
+
+    /**
+     * Updates the active model everywhere (per-provider slot, legacy key, and custom toggle)
+     * so Settings, the ActionBar, and API calls always agree—including after a downgrade.
+     */
+    fun setActiveApiModel(provider: String, modelId: String, isCustom: Boolean = false) {
+        val clean = modelId.trim().ifBlank { DEFAULT_GEMINI_MODEL }
+        val editor = prefs.edit()
+            .putString(KEY_SELECTED_PROVIDER, provider)
+            .putString(KEY_SELECTED_MODEL, clean)
+            .putString("$KEY_PROVIDER_MODEL_PREFIX${providerSlug(provider)}", clean)
+            .putBoolean(KEY_USE_CUSTOM_MODEL, isCustom)
+        if (isCustom) {
+            editor.putString("$KEY_CUSTOM_MODEL_PREFIX${providerSlug(provider)}", clean)
+        }
+        editor.apply()
+    }
+
+    fun getCachedLiveModels(provider: String): List<String> {
+        val raw = prefs.getString("$KEY_LIVE_MODELS_CACHE_PREFIX${providerSlug(provider)}", null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val s = arr.optString(i, "").trim()
+                    if (s.isNotBlank()) add(s)
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun saveCachedLiveModels(provider: String, models: List<String>) {
+        if (models.isEmpty()) return
+        prefs.edit()
+            .putString("$KEY_LIVE_MODELS_CACHE_PREFIX${providerSlug(provider)}", JSONArray(models).toString())
+            .apply()
+    }
+
+    fun applyOnboardingChoice(
+        mode: ExecutionMode,
+        preferredBrowser: BrowserProvider? = null,
+        preferFreeApiOnly: Boolean = true
+    ) {
+        executionMode = mode
+        if (preferredBrowser != null) browserProvider = preferredBrowser
+        if (mode == ExecutionMode.API) {
+            freeProvidersOnly = preferFreeApiOnly
+            freeModelsOnly = preferFreeApiOnly
+        }
+        onboardingCompleted = true
+    }
+}

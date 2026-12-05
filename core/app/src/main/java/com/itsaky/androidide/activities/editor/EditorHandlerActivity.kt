@@ -1,17 +1,23 @@
-// EditorHandlerActivity.kt (full file, with guards to prevent "project dir not set" crash)
-
+// File: com/itsaky/androidide/activities/editor/EditorHandlerActivity.kt
 package com.itsaky.androidide.activities.editor
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.Color
 import android.os.Bundle
+import android.text.Spannable
+import android.text.SpannableStringBuilder
 import android.text.TextUtils
+import android.text.style.ForegroundColorSpan
 import android.util.Log
 import android.view.Menu
 import android.view.MenuItem
 import android.view.View
+import android.view.ViewGroup
 import android.view.ViewGroup.LayoutParams
 import android.widget.Toast
 import androidx.activity.result.ActivityResultLauncher
@@ -21,15 +27,17 @@ import androidx.appcompat.view.menu.MenuBuilder
 import androidx.collection.MutableIntObjectMap
 import androidx.core.content.res.ResourcesCompat
 import androidx.core.view.GravityCompat
-import androidx.core.view.forEach
 import androidx.lifecycle.lifecycleScope
 import com.blankj.utilcode.util.ImageUtils
+import com.google.android.material.bottomsheet.BottomSheetBehavior
+import com.google.android.material.tabs.TabLayout
 import com.itsaky.androidide.R
 import com.itsaky.androidide.actions.ActionData
 import com.itsaky.androidide.actions.ActionItem.Location
 import com.itsaky.androidide.actions.ActionsRegistry
 import com.itsaky.androidide.actions.FillMenuParams
 import com.itsaky.androidide.activities.MainActivity
+import com.itsaky.androidide.dialogs.AiSessionLogStore
 import com.itsaky.androidide.dialogs.AutoFixStateManager
 import com.itsaky.androidide.dialogs.FileEditorActivity
 import com.itsaky.androidide.editor.language.treesitter.JavaLanguage
@@ -68,22 +76,40 @@ import org.greenrobot.eventbus.ThreadMode
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 open class EditorHandlerActivity : ProjectHandlerActivity(), IEditorHandler {
 
   protected val isOpenedFilesSaved = AtomicBoolean(false)
   private val buildLogBuilder = StringBuilder()
-
-  // NEW: gate writes to "opened files" cache to avoid crashes when projectDir is not set
   private val allowOpenedFilesCacheWrites = AtomicBoolean(true)
+
+  private var shouldAutoBuildOnInit = false
+  private var hasTriggeredInitialAutoBuild = false
+  var isExportingShareableApk: Boolean = false
+    private set
+  private var exportShareableVersionKey: String? = null
+  private var exportShareableAppName: String? = null
+
+  private enum class AiSplitState {
+    HIDDEN,
+    AI_COLLAPSED_LEFT,
+    AI_EXPANDED_LEFT
+  }
+
+  private var currentAiSplitState = AiSplitState.HIDDEN
+  private var showingAiLogTabInSplit = false
+  private var selectedSplitTabIndex = 2 // Default to Result
 
   companion object {
     private const val DEBUG_TAG = "AutoFixDebug"
     private const val TAG = "EditorHandlerActivity"
-    private const val AI_FIX_RUN_DELAY_MS = 2500L
+    private const val AI_FIX_RUN_DELAY_MS = 1200L
     const val EXTRA_AUTO_BUILD_PROJECT = "com.itsaky.androidide.AUTO_BUILD_PROJECT"
+    const val EXTRA_EXPORT_SHAREABLE_APK = "com.itsaky.androidide.EXPORT_SHAREABLE_APK"
+    const val EXTRA_EXPORT_VERSION_KEY = "com.itsaky.androidide.EXPORT_VERSION_KEY"
+    const val EXTRA_EXPORT_APP_NAME = "com.itsaky.androidide.EXPORT_APP_NAME"
 
-    // Routing flags to deliver an AI editor launch request to MainActivity
     private const val EXTRA_REQUEST_AI_EDITOR = "com.itsaky.androidide.REQUEST_AI_EDITOR"
     private const val EXTRA_AI_PROJECTS_ROOT_OVERRIDE = "com.itsaky.androidide.AI_PROJECTS_ROOT_OVERRIDE"
   }
@@ -91,56 +117,18 @@ open class EditorHandlerActivity : ProjectHandlerActivity(), IEditorHandler {
   val isAutoFixModeActivePublic: Boolean
     get() = AutoFixStateManager.isAutoFixModeGloballyActive
 
-  // Kept for compatibility (legacy path); not used by the new routing.
   private val aiActivityLauncher: ActivityResultLauncher<Intent> =
     registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-      Log.d(DEBUG_TAG, "EditorHandlerActivity: ActivityResultLauncher - Result received. ResultCode: ${result.resultCode}")
       val data: Intent? = result.data
-
       if (result.resultCode == Activity.RESULT_OK && data != null) {
-        Log.i(DEBUG_TAG, "EditorHandlerActivity: ActivityResultLauncher - RESULT_OK from FileEditorActivity.")
         val projectPathFromResult = data.getStringExtra(FileEditorActivity.RESULT_EXTRA_PROJECT_PATH)
-
         if (projectPathFromResult.isNullOrBlank()) {
-          Log.e(DEBUG_TAG, "ActivityResultLauncher - Project path missing. Disabling global auto-fix.")
-          Toast.makeText(this, "AI Editor Error: Project path missing.", Toast.LENGTH_LONG).show()
           AutoFixStateManager.disableAutoFixMode()
           updateAutoFixModeIndicator()
           return@registerForActivityResult
         }
         updateAutoFixModeIndicator()
-
-        val newProjectDir = File(projectPathFromResult)
-        val projectManager = ProjectManagerImpl.getInstance()
-        val currentManagerDir = try { projectManager.projectDir } catch (e: IllegalStateException) { null }
-        val projectSwitchNeeded = currentManagerDir == null || currentManagerDir.absolutePath != newProjectDir.absolutePath
-
-        lifecycleScope.launch {
-          Log.d(DEBUG_TAG, "ActivityResultLauncher: Starting 1.5 second delay before project sync/init.")
-          delay(1500)
-
-          if (isDestroyed || isFinishing) {
-            Log.w(DEBUG_TAG, "ActivityResultLauncher: Activity destroyed during delay, aborting project sync.")
-            return@launch
-          }
-
-          Log.d(DEBUG_TAG, "ActivityResultLauncher: Delay finished. Proceeding with project sync/init.")
-          if (projectSwitchNeeded) {
-            Log.i(DEBUG_TAG, "ActivityResultLauncher (after delay) - Project context changed. Switching project to: ${newProjectDir.absolutePath}")
-            saveOpenedFiles()
-            doCloseAll {
-              projectManager.openProject(newProjectDir.absolutePath)
-              super.initializeProject()
-            }
-          } else {
-            Log.i(DEBUG_TAG, "ActivityResultLauncher (after delay) - AI op on current project: ${newProjectDir.absolutePath}")
-            saveAllAsync(notify = false, requestSync = true, processResources = true) {
-              super.initializeProject()
-            }
-          }
-        }
       } else {
-        Log.w(DEBUG_TAG, "ActivityResultLauncher - Result NOT OK (resultCode=${result.resultCode}) or data is null. Disabling global auto-fix.")
         AutoFixStateManager.disableAutoFixMode()
         updateAutoFixModeIndicator()
       }
@@ -152,23 +140,18 @@ open class EditorHandlerActivity : ProjectHandlerActivity(), IEditorHandler {
   override fun provideEditorAt(index: Int): CodeEditorView? { return getEditorAtIndex(index) }
 
   override fun preDestroy() {
-    Log.d(DEBUG_TAG, "EditorHandlerActivity: preDestroy called")
     super.preDestroy()
-    // Stop any further cache writes during teardown
     allowOpenedFilesCacheWrites.set(false)
-    // Do NOT destroy the global TS registry here; other activities may depend on it.
-    // TSLanguageRegistry.instance.destroy()
     editorViewModel.removeAllFiles()
   }
 
   override fun onCreate(savedInstanceState: Bundle?) {
-    Log.d(DEBUG_TAG, "EditorHandlerActivity: onCreate START. savedInstanceState isNull: ${savedInstanceState == null}")
     mBuildEventListener.setActivity(this)
     super.onCreate(savedInstanceState)
 
     handleIntentExtras(intent)
+    setupAiButtonsAndSplitPanel()
 
-    Log.d(DEBUG_TAG, "EditorHandlerActivity: onCreate - Global AutoFix Active on entry: ${AutoFixStateManager.isAutoFixModeGloballyActive}")
     editorViewModel._displayedFile.observe(this) { this.content.editorContainer.displayedChild = it }
     editorViewModel._startDrawerOpened.observe(this) { opened ->
       this.binding.editorDrawerLayout.apply {
@@ -178,12 +161,8 @@ open class EditorHandlerActivity : ProjectHandlerActivity(), IEditorHandler {
     editorViewModel._filesModified.observe(this) { invalidateOptionsMenu() }
     editorViewModel._filesSaving.observe(this) { invalidateOptionsMenu() }
 
-    // IMPORTANT: Only write opened-files cache when projectDir is set and writes are allowed.
     editorViewModel.observeFiles(this) {
-      if (!allowOpenedFilesCacheWrites.get()) {
-        Log.d(TAG, "observeFiles: Cache writes disabled; skipping.")
-        return@observeFiles
-      }
+      if (!allowOpenedFilesCacheWrites.get()) return@observeFiles
       val projectIsOpen = try {
         ProjectManagerImpl.getInstance().projectDir
         true
@@ -191,13 +170,11 @@ open class EditorHandlerActivity : ProjectHandlerActivity(), IEditorHandler {
         false
       }
       if (!projectIsOpen) {
-        Log.d(TAG, "observeFiles: Project dir not set; skipping cache write.")
         editorViewModel.openedFilesCache = null
         return@observeFiles
       }
 
       val currentFile = getCurrentEditor()?.editor?.file?.absolutePath ?: run {
-        // Avoid calling writeOpenedFiles(null) here to prevent background coroutine using missing project dir
         editorViewModel.openedFilesCache = null
         return@observeFiles
       }
@@ -205,13 +182,11 @@ open class EditorHandlerActivity : ProjectHandlerActivity(), IEditorHandler {
       getOpenedFiles().also { opened ->
         if (!allowOpenedFilesCacheWrites.get()) return@observeFiles
         val cache = OpenedFilesCache(currentFile, opened)
-        // Project is open; safe to enqueue write
         editorViewModel.writeOpenedFiles(cache)
         editorViewModel.openedFilesCache = cache
       }
     }
 
-    // Idempotent TS language registration (prevents AlreadyRegisteredException)
     lifecycleScope.launch {
       safeRegister<JavaLanguage>(JavaLanguage.TS_TYPE, JavaLanguage.FACTORY)
       safeRegister<KotlinLanguage>(KotlinLanguage.TS_TYPE_KT, KotlinLanguage.FACTORY)
@@ -223,18 +198,15 @@ open class EditorHandlerActivity : ProjectHandlerActivity(), IEditorHandler {
     }
 
     updateAutoFixModeIndicator()
-    Log.d(DEBUG_TAG, "EditorHandlerActivity: onCreate END. Global AutoFix Active: ${AutoFixStateManager.isAutoFixModeGloballyActive}")
   }
 
-  // Generic, typed, idempotent registration helper
   private fun <T : TreeSitterLanguage> safeRegister(
     type: String,
     factory: TreeSitterLanguage.Factory<T>
   ) {
     try {
       TSLanguageRegistry.instance.register(type, factory)
-    } catch (e: TSLanguageRegistry.AlreadyRegisteredException) {
-      Log.d(TAG, "TS language already registered: $type — skipping")
+    } catch (_: TSLanguageRegistry.AlreadyRegisteredException) {
     } catch (t: Throwable) {
       Log.e(TAG, "Failed to register TS language: $type", t)
     }
@@ -242,51 +214,363 @@ open class EditorHandlerActivity : ProjectHandlerActivity(), IEditorHandler {
 
   private fun handleIntentExtras(intent: Intent?) {
     if (intent == null) return
+    val autoBuild = intent.getBooleanExtra(EXTRA_AUTO_BUILD_PROJECT, false)
+    isExportingShareableApk = intent.getBooleanExtra(EXTRA_EXPORT_SHAREABLE_APK, false)
+    exportShareableVersionKey = intent.getStringExtra(EXTRA_EXPORT_VERSION_KEY)
+    exportShareableAppName = intent.getStringExtra(EXTRA_EXPORT_APP_NAME)
+    if (isExportingShareableApk) {
+      intent.removeExtra(EXTRA_EXPORT_SHAREABLE_APK)
+    }
 
-    val shouldAutoBuild = intent.getBooleanExtra(EXTRA_AUTO_BUILD_PROJECT, false)
-    if (shouldAutoBuild) {
-      Log.i(TAG, "Received EXTRA_AUTO_BUILD_PROJECT. Triggering build automatically.")
-      binding.root.postDelayed({ initiateAutoQuickRun() }, 500)
+    if (autoBuild) {
+      intent.removeExtra(EXTRA_AUTO_BUILD_PROJECT)
+      shouldAutoBuildOnInit = true
+      hasTriggeredInitialAutoBuild = false
+      binding.root.post {
+        setAiSplitState(AiSplitState.AI_COLLAPSED_LEFT)
+        editorBottomSheet?.state = BottomSheetBehavior.STATE_EXPANDED
+      }
+    } else {
+      shouldAutoBuildOnInit = false
+      AutoFixStateManager.disableAutoFixMode()
     }
   }
 
-  override fun onSaveInstanceState(outState: Bundle) {
-    super.onSaveInstanceState(outState)
-    Log.i(DEBUG_TAG, "EditorHandlerActivity: onSaveInstanceState called. Global auto-fix state is managed by AutoFixStateManager.")
+  private fun applyCyberpunkButtonStyle(button: android.widget.Button) {
+    val density = resources.displayMetrics.density
+    val drawable = android.graphics.drawable.GradientDrawable(
+      android.graphics.drawable.GradientDrawable.Orientation.TL_BR,
+      intArrayOf(
+        Color.parseColor("#9D4EDD"), // Cyberpunk Lila / Purple
+        Color.parseColor("#FF007F"), // Neon Pink
+        Color.parseColor("#00F0FF")  // Cyber Cyan / Blue
+      )
+    ).apply {
+      cornerRadius = 12f * density
+      setStroke((1.5f * density).roundToInt(), Color.parseColor("#80FFFFFF"))
+    }
+    button.backgroundTintList = null
+    button.background = drawable
+    button.setTextColor(Color.WHITE)
   }
 
-  override fun onPause() {
-    super.onPause()
-    Log.d(DEBUG_TAG, "EditorHandlerActivity: onPause. isFinishing=$isFinishing")
-    if (!isOpenedFilesSaved.get()) { saveOpenedFiles() }
+  fun updateBuildButtonsVisualState(isBuildActive: Boolean) {
+    runOnUiThread {
+      // Build & Run button: Green when idle, Greyed out when build is running
+      content.btnBuildAndRunLabeled.isEnabled = !isBuildActive
+      content.btnBuildAndRunLabeled.alpha = if (isBuildActive) 0.4f else 1.0f
+      content.btnBuildAndRunLabeled.backgroundTintList = android.content.res.ColorStateList.valueOf(
+        if (isBuildActive) Color.parseColor("#455A64") else Color.parseColor("#00C853")
+      )
+
+      // Stop Build button: Bright Red when build is running, Greyed out when idle
+      content.btnStopBuildLabeled.isEnabled = isBuildActive
+      content.btnStopBuildLabeled.alpha = if (isBuildActive) 1.0f else 0.4f
+      content.btnStopBuildLabeled.backgroundTintList = android.content.res.ColorStateList.valueOf(
+        if (isBuildActive) Color.parseColor("#FF1744") else Color.parseColor("#455A64")
+      )
+    }
   }
 
-  override fun onResume() {
-    super.onResume()
-    Log.d(DEBUG_TAG, "EditorHandlerActivity: onResume. Global AutoFix Active: ${AutoFixStateManager.isAutoFixModeGloballyActive}")
-    isOpenedFilesSaved.set(false)
+  private fun setupAiButtonsAndSplitPanel() {
+    content.aiSplitTabs.getTabAt(2)?.select()
+
+    // Style the AI Menu buttons with the Cyberpunk Lila-Pink-Blue gradient
+    applyCyberpunkButtonStyle(content.btnToggleAiSplitPanel)
+    applyCyberpunkButtonStyle(content.aiSplitOpenFullSetupBtn)
+
+    // Observe build/init state so Build & Stop buttons dynamically switch colors
+    editorViewModel._isBuildInProgress.observe(this) { inProgress ->
+      val active = inProgress == true || editorViewModel.isInitializing
+      updateBuildButtonsVisualState(active)
+    }
+    editorViewModel._isInitializing.observe(this) { init ->
+      val active = init == true || editorViewModel.isBuildInProgress
+      updateBuildButtonsVisualState(active)
+    }
+    updateBuildButtonsVisualState(editorViewModel.isBuildInProgress || editorViewModel.isInitializing)
+
+    content.btnToggleAiSplitPanel.setOnClickListener {
+      val next = when (currentAiSplitState) {
+        AiSplitState.HIDDEN -> AiSplitState.AI_COLLAPSED_LEFT
+        AiSplitState.AI_COLLAPSED_LEFT, AiSplitState.AI_EXPANDED_LEFT -> AiSplitState.HIDDEN
+      }
+      setAiSplitState(next)
+    }
+
+    content.btnBuildAndRunLabeled.setOnClickListener {
+      updateBuildButtonsVisualState(true)
+      editorBottomSheet?.state = BottomSheetBehavior.STATE_EXPANDED
+      initiateAutoQuickRun()
+    }
+
+    content.btnStopBuildLabeled.setOnClickListener {
+      requestCancelCurrentBuild()
+      updateBuildButtonsVisualState(false)
+    }
+
+    content.aiSplitOpenFullSetupBtn.setOnClickListener {
+      openCurrentProjectInAiMenu()
+    }
+
+    content.aiSplitStopAiBtn.setOnClickListener {
+      com.itsaky.androidide.services.AiForegroundService.stop(this)
+      AutoFixStateManager.disableAutoFixMode()
+      Toast.makeText(this, "Stopped AI background service.", Toast.LENGTH_SHORT).show()
+    }
+
+    content.aiSplitHeader.setOnClickListener {
+      val next = when (currentAiSplitState) {
+        AiSplitState.AI_COLLAPSED_LEFT -> AiSplitState.AI_EXPANDED_LEFT
+        AiSplitState.AI_EXPANDED_LEFT -> AiSplitState.AI_COLLAPSED_LEFT
+        AiSplitState.HIDDEN -> AiSplitState.AI_COLLAPSED_LEFT
+      }
+      setAiSplitState(next)
+    }
+
+    content.aiSplitContentText.setOnClickListener {
+      if (currentAiSplitState == AiSplitState.AI_COLLAPSED_LEFT) {
+        setAiSplitState(AiSplitState.AI_EXPANDED_LEFT)
+      }
+    }
+
+    content.buildPeekOverlay.setOnClickListener {
+      val next = if (currentAiSplitState == AiSplitState.HIDDEN) {
+        AiSplitState.AI_COLLAPSED_LEFT
+      } else {
+        AiSplitState.AI_COLLAPSED_LEFT
+      }
+      setAiSplitState(next)
+    }
+
+    // Fold button: collapses from Expanded -> Collapsed -> Hidden (with arrow handle to reopen)
+    content.aiSplitCloseBtn.setOnClickListener {
+      val next = if (currentAiSplitState == AiSplitState.AI_EXPANDED_LEFT) {
+        AiSplitState.AI_COLLAPSED_LEFT
+      } else {
+        AiSplitState.HIDDEN
+      }
+      setAiSplitState(next)
+    }
+
+    content.aiSplitCopyBtn.setOnClickListener {
+      val txt = content.aiSplitContentText.text?.toString().orEmpty()
+      if (txt.isNotBlank()) {
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("AI Output", txt))
+        Toast.makeText(this, "Copied to clipboard!", Toast.LENGTH_SHORT).show()
+      }
+    }
+
+    content.aiSplitTabs.addOnTabSelectedListener(object : TabLayout.OnTabSelectedListener {
+      override fun onTabSelected(tab: TabLayout.Tab?) {
+        selectedSplitTabIndex = tab?.position ?: 2
+        refreshAiSplitPanelText()
+      }
+      override fun onTabUnselected(tab: TabLayout.Tab?) {}
+      override fun onTabReselected(tab: TabLayout.Tab?) {}
+    })
+
+    AiSessionLogStore.conclusionText.observe(this) { refreshAiSplitPanelText() }
+    AiSessionLogStore.logText.observe(this) { refreshAiSplitPanelText() }
+    AiSessionLogStore.hasActiveAiSession.observe(this) { hasSession ->
+      if (hasSession && currentAiSplitState == AiSplitState.HIDDEN && shouldAutoBuildOnInit) {
+        setAiSplitState(AiSplitState.AI_COLLAPSED_LEFT)
+      }
+    }
+  }
+
+  private fun setAiSplitState(newState: AiSplitState) {
+    currentAiSplitState = newState
+    val screenWidth = resources.displayMetrics.widthPixels.takeIf { it > 0 } ?: 1080
+    val dp44 = (44 * resources.displayMetrics.density).roundToInt()
+
+    // NOTICE: We ONLY slide the editor viewContainer and bottomSheet.
+    // Leaving editorAppBarLayout out prevents the build/run action buttons header from folding away!
+    val slidingViews = listOf(content.viewContainer, content.bottomSheet)
+
+    when (newState) {
+      AiSplitState.HIDDEN -> {
+        content.aiSplitPanel.visibility = View.GONE
+        content.aiSplitTabs.visibility = View.GONE
+        content.aiSplitSetupContainer.visibility = View.GONE
+        content.buildPeekOverlay.visibility = View.GONE
+        content.btnToggleAiSplitPanel.text = "▶ AI Menu"
+
+        slidingViews.forEach { v ->
+          v.layoutParams = (v.layoutParams as ViewGroup.MarginLayoutParams).apply {
+            marginStart = 0
+            marginEnd = 0
+          }
+        }
+      }
+
+      AiSplitState.AI_COLLAPSED_LEFT -> {
+        val leftWidth = (screenWidth * 0.36f).roundToInt()
+        content.aiSplitPanel.visibility = View.VISIBLE
+        content.aiSplitTabs.visibility = View.VISIBLE
+        content.aiSplitSetupContainer.visibility = if (selectedSplitTabIndex == 0) View.VISIBLE else View.GONE
+
+        content.aiSplitPanel.layoutParams = (content.aiSplitPanel.layoutParams as androidx.coordinatorlayout.widget.CoordinatorLayout.LayoutParams).apply {
+          width = leftWidth
+          gravity = android.view.Gravity.START
+        }
+
+        content.buildPeekOverlay.visibility = View.GONE
+        content.btnToggleAiSplitPanel.text = "◀ Fold AI"
+
+        slidingViews.forEach { v ->
+          v.layoutParams = (v.layoutParams as ViewGroup.MarginLayoutParams).apply {
+            marginStart = leftWidth
+            marginEnd = 0
+          }
+        }
+      }
+
+      AiSplitState.AI_EXPANDED_LEFT -> {
+        val leftWidth = screenWidth - dp44
+        content.aiSplitPanel.visibility = View.VISIBLE
+        content.aiSplitTabs.visibility = View.VISIBLE
+
+        content.aiSplitPanel.layoutParams = (content.aiSplitPanel.layoutParams as androidx.coordinatorlayout.widget.CoordinatorLayout.LayoutParams).apply {
+          width = leftWidth
+          gravity = android.view.Gravity.START
+        }
+
+        content.buildPeekOverlay.visibility = View.VISIBLE
+        content.buildPeekOverlay.layoutParams = (content.buildPeekOverlay.layoutParams as androidx.coordinatorlayout.widget.CoordinatorLayout.LayoutParams).apply {
+          width = dp44
+          gravity = android.view.Gravity.END
+        }
+        content.btnToggleAiSplitPanel.text = "◀ Fold AI"
+
+        slidingViews.forEach { v ->
+          v.layoutParams = (v.layoutParams as ViewGroup.MarginLayoutParams).apply {
+            marginStart = leftWidth
+            marginEnd = dp44
+          }
+        }
+      }
+    }
+    refreshAiSplitPanelText()
+  }
+
+  private fun requestCancelCurrentBuild() {
+    AutoFixStateManager.disableAutoFixMode()
     updateAutoFixModeIndicator()
+    try {
+      val buildService = com.itsaky.androidide.lookup.Lookup.getDefault()
+        .lookup(com.itsaky.androidide.projects.builder.BuildService.KEY_BUILD_SERVICE)
+      if (buildService != null && buildService.isBuildInProgress) {
+        buildService.cancelCurrentBuild()
+        Toast.makeText(this, "Stopping build...", Toast.LENGTH_SHORT).show()
+      } else {
+        Toast.makeText(this, "No active build to stop.", Toast.LENGTH_SHORT).show()
+      }
+    } catch (e: Throwable) {
+      Log.e(TAG, "Failed to cancel build", e)
+    }
   }
 
-  override fun onStart() {
-    super.onStart()
-    Log.d(DEBUG_TAG, "EditorHandlerActivity: onStart. Global AutoFix Active: ${AutoFixStateManager.isAutoFixModeGloballyActive}")
-    try { editorViewModel.getOrReadOpenedFilesCache(this::onReadOpenedFilesCache) }
-    catch (err: Throwable) { log.error("Failed to reopen recently opened files", err) }
-    updateAutoFixModeIndicator()
+  private fun refreshAiSplitPanelText() {
+    val tabName = when (selectedSplitTabIndex) {
+      0 -> "Setup"
+      1 -> "Log"
+      else -> "Result"
+    }
+    content.aiSplitTitle.text = if (currentAiSplitState == AiSplitState.AI_COLLAPSED_LEFT) {
+      "$tabName ▶ (Expand)"
+    } else {
+      "$tabName ◀ (Shrink)"
+    }
+
+    content.aiSplitSetupContainer.visibility = if (selectedSplitTabIndex == 0) View.VISIBLE else View.GONE
+
+    when (selectedSplitTabIndex) {
+      0 -> {
+        val appName = AiSessionLogStore.appName.value.orEmpty()
+        val model = AiSessionLogStore.modelName.value.orEmpty()
+        content.aiSplitContentText.text =
+          "Project: ${appName.ifBlank { "Current Project" }}\nModel: ${model.ifBlank { "Default" }}\n\nTap 'Open Full AI Setup' above to edit prompts or switch models."
+      }
+      1 -> {
+        val rawLog = AiSessionLogStore.logText.value.orEmpty()
+        if (rawLog.isBlank()) {
+          content.aiSplitContentText.text = "No AI log recorded in this session yet."
+        } else {
+          content.aiSplitContentText.setText(com.itsaky.androidide.dialogs.AiLogColorizer.format(rawLog), android.widget.TextView.BufferType.SPANNABLE)
+        }
+      }
+      else -> {
+        val conclusion = AiSessionLogStore.conclusionText.value.orEmpty()
+        val appName = AiSessionLogStore.appName.value.orEmpty()
+        val model = AiSessionLogStore.modelName.value.orEmpty()
+        content.aiSplitContentText.text = if (conclusion.isNotBlank()) {
+          "App: $appName ($model)\n\nAI Conclusion:\n$conclusion"
+        } else {
+          "No AI conclusion yet."
+        }
+      }
+    }
   }
 
-  // Route to MainActivity (singleTop) to launch AI editor and finish this Editor.
+  private fun colorizeSplitLog(rawLog: String): SpannableStringBuilder {
+    val ssb = SpannableStringBuilder(rawLog)
+    val lines = rawLog.split('\n')
+    var offset = 0
+    var activeColor: Int? = null
+    for (line in lines) {
+      val len = line.length
+      val t = line.trim()
+      when {
+        t.startsWith("=== [SYSTEM PROMPT]") -> activeColor = Color.parseColor("#B388FF")
+        t.startsWith("=== [USER PROMPT / CONTENT SENT]") -> activeColor = Color.parseColor("#4FC3F7")
+        t.startsWith("=== [CONTENT RECEIVED / LLM RESULT]") -> activeColor = Color.parseColor("#81C784")
+        t.startsWith("=== [CODE PATCH / FILE WRITE]") -> activeColor = Color.parseColor("#FFD54F")
+        t.startsWith("=== [END ") -> activeColor = null
+      }
+      if (activeColor != null && len > 0) {
+        ssb.setSpan(ForegroundColorSpan(activeColor), offset, offset + len, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+      }
+      offset += len + 1
+    }
+    return ssb
+  }
+
+  private fun openCurrentProjectInAiMenu() {
+    val projectManager = ProjectManagerImpl.getInstance()
+    val currentProjectFile: File? = try { projectManager.projectDir } catch (_: IllegalStateException) { null }
+    if (currentProjectFile == null) {
+      Toast.makeText(this, getString(R.string.msg_cannot_open_ai_editor_project_details_missing), Toast.LENGTH_SHORT).show()
+      return
+    }
+    val baseAppName = currentProjectFile.name.substringBeforeLast("_v")
+    val projectsBaseDirPath = currentProjectFile.parentFile?.absolutePath ?: return
+
+    val intent = FileEditorActivity.newIntent(this, projectsBaseDirPath).apply {
+      putExtra(FileEditorActivity.EXTRA_PREFILL_APP_NAME, baseAppName)
+      putExtra(FileEditorActivity.EXTRA_IS_AUTO_RETRY_ATTEMPT, false)
+    }
+    aiActivityLauncher.launch(intent)
+  }
+
   private fun requestAiEditorViaMainActivity(
     projectsBaseDirPath: String?,
     prefillName: String?,
     prefillDescription: String?,
     isAutoRetryAttempt: Boolean
   ) {
-    Log.d(DEBUG_TAG, "Routing to MainActivity to launch AI Editor. Finishing current Editor.")
-    // Stop any future cache writes before we finish
-    allowOpenedFilesCacheWrites.set(false)
+    if (!isAutoRetryAttempt && projectsBaseDirPath != null) {
+      val intent = FileEditorActivity.newIntent(this, projectsBaseDirPath).apply {
+        if (!prefillName.isNullOrBlank()) putExtra(FileEditorActivity.EXTRA_PREFILL_APP_NAME, prefillName)
+        if (!prefillDescription.isNullOrBlank()) putExtra(FileEditorActivity.EXTRA_PREFILL_APP_DESCRIPTION, prefillDescription)
+        putExtra(FileEditorActivity.EXTRA_IS_AUTO_RETRY_ATTEMPT, false)
+      }
+      aiActivityLauncher.launch(intent)
+      return
+    }
 
+    allowOpenedFilesCacheWrites.set(false)
     val intent = Intent(this, MainActivity::class.java).apply {
       putExtra(EXTRA_REQUEST_AI_EDITOR, true)
       putExtra(EXTRA_AI_PROJECTS_ROOT_OVERRIDE, projectsBaseDirPath)
@@ -297,41 +581,48 @@ open class EditorHandlerActivity : ProjectHandlerActivity(), IEditorHandler {
         putExtra(FileEditorActivity.EXTRA_PREFILL_APP_DESCRIPTION, prefillDescription)
       }
       putExtra(FileEditorActivity.EXTRA_IS_AUTO_RETRY_ATTEMPT, isAutoRetryAttempt)
-      // Reuse existing MainActivity if available
       addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
     }
     startActivity(intent)
-    // Ensure this Editor finishes so a fresh Editor can start later
     finish()
   }
 
-  private fun launchAiEditorInteraction(intent: Intent) {
-    // Legacy path (kept for compatibility, but not used in our new routing)
-    Log.d(DEBUG_TAG, "EditorHandlerActivity: launchAiEditorInteraction called (legacy)")
-    aiActivityLauncher.launch(intent)
+  override fun onSaveInstanceState(outState: Bundle) {
+    super.onSaveInstanceState(outState)
   }
 
-  private fun resetAutoFixState() {
-    Log.i(DEBUG_TAG, "EditorHandlerActivity: resetAutoFixState called. Disabling global auto-fix.")
-    AutoFixStateManager.disableAutoFixMode()
+  override fun onPause() {
+    super.onPause()
+    if (!isOpenedFilesSaved.get()) { saveOpenedFiles() }
+  }
+
+  override fun onResume() {
+    super.onResume()
+    isOpenedFilesSaved.set(false)
+    updateAutoFixModeIndicator()
+  }
+
+  override fun onStart() {
+    super.onStart()
+    try { editorViewModel.getOrReadOpenedFilesCache(this::onReadOpenedFilesCache) }
+    catch (err: Throwable) { log.error("Failed to reopen recently opened files", err) }
     updateAutoFixModeIndicator()
   }
 
   fun updateAutoFixModeIndicator() {
     val isActive = AutoFixStateManager.isAutoFixModeGloballyActive
-    Log.d(DEBUG_TAG, "EditorHandlerActivity: updateAutoFixModeIndicator called. Global isActive = $isActive")
     try {
       content.bottomSheet.setAutoFixIndicatorVisibility(isActive)
     } catch (e: Exception) {
-      Log.e(DEBUG_TAG, "EditorHandlerActivity: updateAutoFixModeIndicator - FAILED. Error: ${e.message}", e)
+      Log.e(DEBUG_TAG, "updateAutoFixModeIndicator failed: ${e.message}", e)
     }
   }
 
   fun handleBuildFailed(tasks: List<String?>) {
     val capturedLog = getCompleteCapturedBuildOutput()
     val projectManager = ProjectManagerImpl.getInstance()
-    val currentProjectFile: File? = try { projectManager.projectDir } catch (e: IllegalStateException) { null }
-    val currentProjectName: String? = currentProjectFile?.name
+    val currentProjectFile: File? = try { projectManager.projectDir } catch (_: IllegalStateException) { null }
+    val currentProjectName: String? = currentProjectFile?.name?.substringBeforeLast("_v")
     val projectsBaseDirPath: String? = currentProjectFile?.parentFile?.absolutePath
 
     val wasAssemblyTask = tasks.orEmpty().any { it?.contains("assemble", ignoreCase = true) == true }
@@ -356,7 +647,6 @@ open class EditorHandlerActivity : ProjectHandlerActivity(), IEditorHandler {
                         ${getString(R.string.ai_fix_failure_prefix)}${capturedLog}
                     """.trimIndent()
 
-          // ROUTE via MainActivity and FINISH this Editor first
           requestAiEditorViaMainActivity(
             projectsBaseDirPath,
             currentProjectName,
@@ -370,15 +660,11 @@ open class EditorHandlerActivity : ProjectHandlerActivity(), IEditorHandler {
           showManualBuildFailedDialog(capturedLog, currentProjectName, projectsBaseDirPath)
         }
       } else {
-        Toast.makeText(this, "Auto-fix: Project details missing. Stopping.", Toast.LENGTH_LONG).show()
         AutoFixStateManager.disableAutoFixMode()
         updateAutoFixModeIndicator()
         showManualBuildFailedDialog(capturedLog, currentProjectName, projectsBaseDirPath)
       }
     } else {
-      if (AutoFixStateManager.isAutoFixModeGloballyActive && AutoFixStateManager.autoFixAttemptsRemainingGlobal <= 0) {
-        Toast.makeText(this, "Auto-fix attempts finished.", Toast.LENGTH_LONG).show()
-      }
       AutoFixStateManager.disableAutoFixMode()
       updateAutoFixModeIndicator()
       showManualBuildFailedDialog(capturedLog, currentProjectName, projectsBaseDirPath)
@@ -390,51 +676,167 @@ open class EditorHandlerActivity : ProjectHandlerActivity(), IEditorHandler {
     currentProjectName: String?,
     projectsBaseDirPath: String?
   ) {
-    val errorMessagePrefix = getString(R.string.ai_fix_failure_prefix)
-    val fullDialogMessage = if (capturedLog.isBlank()) {
-      errorMessagePrefix + getString(R.string.build_status_failed) + "\n\n" + getString(R.string.build_log_empty)
-    } else {
-      errorMessagePrefix + capturedLog
-    }
+    val cleanError = com.itsaky.androidide.dialogs.ProjectFileUtils
+      .extractRelevantCompilerErrors(capturedLog)
+      .ifBlank { capturedLog.ifBlank { getString(R.string.build_log_empty) } }
+
+    val appNameForStore = currentProjectName ?: "AppCoder"
+    val settings = com.itsaky.androidide.dialogs.ai.AppCoderSettingsStore(this)
+    settings.lastAppName = appNameForStore
+    settings.markTempFailedVersion(appNameForStore, cleanError)
+    val isBrowserMode = settings.executionMode == com.itsaky.androidide.dialogs.ai.ExecutionMode.BROWSER_SUBSCRIPTION
 
     runOnUiThread {
-      val dialogBuilder = DialogUtils.newCustomMessageDialog(this, getString(R.string.title_build_failed), fullDialogMessage,
-        getString(R.string.action_retry_build_with_ai),
-        { dialog, _ ->
-          dialog.dismiss()
-          // User is taking manual control; disable global auto-fix
-          AutoFixStateManager.disableAutoFixMode()
-          updateAutoFixModeIndicator()
+      if (currentAiSplitState == AiSplitState.AI_EXPANDED_LEFT) {
+        setAiSplitState(AiSplitState.AI_COLLAPSED_LEFT)
+      }
 
-          if (currentProjectName != null && projectsBaseDirPath != null) {
-            // ROUTE via MainActivity and FINISH this Editor
-            requestAiEditorViaMainActivity(
-              projectsBaseDirPath,
-              currentProjectName,
-              fullDialogMessage,
-              isAutoRetryAttempt = false
-            )
-          } else {
-            Toast.makeText(this, getString(R.string.msg_cannot_open_ai_editor_project_details_missing), Toast.LENGTH_LONG).show()
-          }
-        },
-        getString(android.R.string.cancel),
-        { dialog, _ ->
-          dialog.dismiss()
-          AutoFixStateManager.disableAutoFixMode()
-          updateAutoFixModeIndicator()
+      if (isBrowserMode) {
+        val provider = settings.browserProvider
+        val projectDir = try { ProjectManagerImpl.getInstance().projectDir } catch (_: Throwable) { null }
+        val pkgName = com.itsaky.androidide.dialogs.ProjectFileUtils.findCommonPackageName(
+          projectDir,
+          appNameForStore,
+          emptyList()
+        )
+
+        val showGuide = !settings.isHintDismissed(
+          com.itsaky.androidide.dialogs.ai.HintKey.BUILD_FAILED_GUIDE.id
+        )
+
+        val density = resources.displayMetrics.density
+        fun dp(v: Int) = (v * density).toInt()
+
+        val container = android.widget.LinearLayout(this).apply {
+          orientation = android.widget.LinearLayout.VERTICAL
+          setPadding(dp(20), dp(12), dp(20), dp(4))
         }
-      )
 
-      dialogBuilder.setCancelable(true)
-      dialogBuilder.show()
+        var hideGuideCheckbox: android.widget.CheckBox? = null
+
+        if (showGuide) {
+          val guideView = android.widget.TextView(this).apply {
+            text = "How to fix this build error:\n" +
+                    "• '1. Copy Fix & Open ${provider.shortName}': Copies the error in the exact AppCoder format and switches back to ${provider.shortName}. IMPORTANT: Paste it into your EXISTING chat thread (do NOT start a new thread!).\n" +
+                    "• '2. Paste Fix in AI Menu': Use this once you copied the model's fixed code—it opens the 'Paste AI Code & Error Fixes' box directly.\n"
+            textSize = 13f
+            setPadding(0, 0, 0, dp(8))
+          }
+          container.addView(guideView)
+
+          hideGuideCheckbox = android.widget.CheckBox(this).apply {
+            text = "Hide this explanation next time (re-enable in ⚙ Settings)"
+            textSize = 12f
+            setPadding(dp(4), 0, dp(4), dp(10))
+          }
+          container.addView(hideGuideCheckbox)
+        }
+
+        val errorView = android.widget.TextView(this).apply {
+          text = cleanError
+          typeface = android.graphics.Typeface.MONOSPACE
+          textSize = 12f
+          setTextIsSelectable(true)
+        }
+        container.addView(errorView)
+
+        val scroll = android.widget.ScrollView(this).apply { addView(container) }
+
+        fun persistGuidePreference() {
+          if (hideGuideCheckbox?.isChecked == true) {
+            settings.setHintDismissed(
+              com.itsaky.androidide.dialogs.ai.HintKey.BUILD_FAILED_GUIDE.id,
+              true
+            )
+          }
+        }
+
+        DialogUtils.newMaterialDialogBuilder(this)
+          .setTitle("Build Failed")
+          .setView(scroll)
+          .setPositiveButton(if (provider.isCopyOnly) "1. Copy Fix Prompt" else "1. Copy Fix & Open ${provider.shortName}") { d, _ ->
+            persistGuidePreference()
+            d.dismiss()
+            AutoFixStateManager.disableAutoFixMode()
+            updateAutoFixModeIndicator()
+
+            val fixPrompt = com.itsaky.androidide.dialogs.ai.BrowserAiBridge.buildThreadErrorFixPrompt(
+              appName = appNameForStore,
+              packageName = pkgName,
+              errorLog = cleanError
+            )
+            com.itsaky.androidide.dialogs.ai.BrowserAiBridge.copyPromptAndOpenBrowser(
+              context = this,
+              provider = provider,
+              promptText = fixPrompt,
+              preferExistingThread = true
+            )
+            Toast.makeText(
+              this,
+              "Fix prompt copied! Paste it into your EXISTING ${provider.shortName} thread (do not start a new thread).",
+              Toast.LENGTH_LONG
+            ).show()
+          }
+          .setNeutralButton("2. Paste Fix in AI Menu") { d, _ ->
+            persistGuidePreference()
+            d.dismiss()
+            AutoFixStateManager.disableAutoFixMode()
+            updateAutoFixModeIndicator()
+            if (currentProjectName != null && projectsBaseDirPath != null) {
+              val intent = FileEditorActivity.newIntent(this, projectsBaseDirPath).apply {
+                putExtra(FileEditorActivity.EXTRA_PREFILL_APP_NAME, currentProjectName)
+                putExtra(FileEditorActivity.EXTRA_PREFILL_ERROR_TEXT, cleanError)
+                putExtra(FileEditorActivity.EXTRA_FOCUS_PASTE_STEP, true)
+                putExtra(FileEditorActivity.EXTRA_IS_AUTO_RETRY_ATTEMPT, false)
+              }
+              aiActivityLauncher.launch(intent)
+            }
+          }
+          .setNegativeButton(android.R.string.cancel) { d, _ ->
+            persistGuidePreference()
+            d.dismiss()
+            AutoFixStateManager.disableAutoFixMode()
+            updateAutoFixModeIndicator()
+          }
+          .setCancelable(true)
+          .show()
+      } else {
+        DialogUtils.newMaterialDialogBuilder(this)
+          .setTitle(getString(R.string.title_build_failed))
+          .setMessage(cleanError)
+          .setPositiveButton(getString(R.string.action_retry_build_with_ai)) { d, _ ->
+            d.dismiss()
+            AutoFixStateManager.disableAutoFixMode()
+            updateAutoFixModeIndicator()
+            if (currentProjectName != null && projectsBaseDirPath != null) {
+              val intent = FileEditorActivity.newIntent(this, projectsBaseDirPath).apply {
+                putExtra(FileEditorActivity.EXTRA_PREFILL_APP_NAME, currentProjectName)
+                putExtra(FileEditorActivity.EXTRA_PREFILL_ERROR_TEXT, cleanError)
+                putExtra(FileEditorActivity.EXTRA_IS_AUTO_RETRY_ATTEMPT, false)
+              }
+              aiActivityLauncher.launch(intent)
+            } else {
+              Toast.makeText(this, getString(R.string.msg_cannot_open_ai_editor_project_details_missing), Toast.LENGTH_LONG).show()
+            }
+          }
+          .setNeutralButton("Copy Error") { _, _ ->
+            com.itsaky.androidide.dialogs.ai.BrowserAiBridge.copyToClipboard(this, "Build Error", cleanError)
+            Toast.makeText(this, "Build error copied.", Toast.LENGTH_SHORT).show()
+          }
+          .setNegativeButton(android.R.string.cancel) { d, _ ->
+            d.dismiss()
+            AutoFixStateManager.disableAutoFixMode()
+            updateAutoFixModeIndicator()
+          }
+          .setCancelable(true)
+          .show()
+      }
     }
   }
 
   private suspend fun findApk(): File? = withContext(Dispatchers.IO) {
     val projectManager = ProjectManagerImpl.getInstance()
-    val projectDir = try { projectManager.projectDir } catch (e: Exception) { null }
-    if (projectDir == null) return@withContext null
+    val projectDir = try { projectManager.projectDir } catch (_: Exception) { null } ?: return@withContext null
 
     val workspace = projectManager.getWorkspace()
     val appModules = workspace?.getSubProjects()
@@ -465,12 +867,10 @@ open class EditorHandlerActivity : ProjectHandlerActivity(), IEditorHandler {
   }
 
   fun handleAutoFixBuildSuccess(tasks: List<String?>) {
-    Log.d(DEBUG_TAG, "handleAutoFixBuildSuccess: Entered for tasks: ${tasks.joinToString()}. Global AutoFix Active=${AutoFixStateManager.isAutoFixModeGloballyActive}")
-    if (!AutoFixStateManager.isAutoFixModeGloballyActive) return
-
     val wasAssemblyTask = tasks.any { it?.contains("assemble", ignoreCase = true) == true }
 
-    if (wasAssemblyTask) {
+    if (wasAssemblyTask && (AutoFixStateManager.isAutoFixModeGloballyActive || shouldAutoBuildOnInit)) {
+      shouldAutoBuildOnInit = false
       Toast.makeText(this, "Build successful! Installing app...", Toast.LENGTH_LONG).show()
 
       lifecycleScope.launch {
@@ -485,30 +885,215 @@ open class EditorHandlerActivity : ProjectHandlerActivity(), IEditorHandler {
           updateAutoFixModeIndicator()
         }
       }
-    } else {
-      lifecycleScope.launch {
-        delay(1500)
-        if (isFinishing || isDestroyed) return@launch
-        initiateAutoQuickRun()
+    }
+  }
+
+  /**
+   * Called when a clean shareable APK build (Dev Bridge stripped) completes.
+   * Caches the APK under the version, restores Dev Bridge if enabled for future dev work,
+   * and opens the Share/Download dialog.
+   */
+  fun handleShareableApkBuildSuccess(tasks: List<String?>) {
+    isExportingShareableApk = false
+    shouldAutoBuildOnInit = false
+
+    val projectDir = try { ProjectManagerImpl.getInstance().projectDir } catch (_: Exception) { null }
+    val appName = exportShareableAppName ?: projectDir?.name?.substringBeforeLast("_v") ?: "AppCoderApp"
+    val versionKey = exportShareableVersionKey
+
+    lifecycleScope.launch {
+      val apkFile = findApk()
+      if (apkFile == null) {
+        Toast.makeText(this@EditorHandlerActivity, "Build succeeded, but no APK file was found.", Toast.LENGTH_LONG).show()
+        return@launch
+      }
+
+      val cachedApk = withContext(Dispatchers.IO) {
+        val saved = com.itsaky.androidide.dialogs.ai.ApkShareHelper.cacheShareableApk(
+          builtApk = apkFile,
+          projectsBaseDir = projectDir?.parentFile,
+          appName = appName,
+          versionKey = versionKey
+        )
+        // Restore Dev Bridge in workbench so subsequent normal dev builds still have AI Fix
+        val settings = com.itsaky.androidide.dialogs.ai.AppCoderSettingsStore(this@EditorHandlerActivity)
+        if (settings.devBuildEnabled && projectDir != null) {
+          com.itsaky.androidide.dialogs.ProjectFileUtils.configureDevBridgeInProject(
+            projectDir = projectDir,
+            projectName = appName,
+            enableDevBridge = true,
+            logAppender = {}
+          )
+        }
+        saved
+      }
+
+      com.itsaky.androidide.dialogs.ai.ApkShareHelper.showShareReadyDialog(
+        context = this@EditorHandlerActivity,
+        apkFile = cachedApk,
+        appName = appName,
+        versionKey = versionKey
+      )
+    }
+  }
+
+  /**
+   * Non-blocking post-build offer shown after a normal verified build succeeds,
+   * letting the user build & share a clean (no-Dev-Bridge) APK with 1 tap.
+   */
+  fun showPostBuildShareOffer(verifiedVersionKey: String?) {
+    val projectDir = try { ProjectManagerImpl.getInstance().projectDir } catch (_: Exception) { null } ?: return
+    val appName = projectDir.name.substringBeforeLast("_v")
+
+    runOnUiThread {
+      com.google.android.material.snackbar.Snackbar.make(
+        binding.root,
+        "Build succeeded (${verifiedVersionKey ?: "ready"}). Need a clean APK for a friend?",
+        com.google.android.material.snackbar.Snackbar.LENGTH_LONG
+      )
+        .setAction("📤 Share Clean APK") {
+          lifecycleScope.launch(Dispatchers.IO) {
+            com.itsaky.androidide.dialogs.ProjectFileUtils.configureDevBridgeInProject(
+              projectDir = projectDir,
+              projectName = appName,
+              enableDevBridge = false,
+              logAppender = {}
+            )
+            com.itsaky.androidide.dialogs.ai.BrowserAiBridge.ensureAndroid14LogSenderPermissions(projectDir)
+            withContext(Dispatchers.Main) {
+              isExportingShareableApk = true
+              exportShareableAppName = appName
+              exportShareableVersionKey = verifiedVersionKey
+              Toast.makeText(this@EditorHandlerActivity, "Building clean APK without Dev Tools...", Toast.LENGTH_SHORT).show()
+              initiateAutoQuickRun()
+            }
+          }
+        }
+        .show()
+    }
+  }
+
+  override fun onApkInstallationFailed(statusCode: Int, statusMessage: String) {
+    super.onApkInstallationFailed(statusCode, statusMessage)
+    AutoFixStateManager.disableAutoFixMode()
+    updateAutoFixModeIndicator()
+
+    val projectManager = ProjectManagerImpl.getInstance()
+    val currentProjectFile: File? = try { projectManager.projectDir } catch (_: IllegalStateException) { null }
+    val currentProjectName: String? = currentProjectFile?.name?.substringBeforeLast("_v")
+    val projectsBaseDirPath: String? = currentProjectFile?.parentFile?.absolutePath
+
+    val statusExplanation = when (statusCode) {
+      android.content.pm.PackageInstaller.STATUS_FAILURE_CONFLICT ->
+        "STATUS_FAILURE_CONFLICT: Another app with the same package name but a different signature is already installed on this phone."
+      android.content.pm.PackageInstaller.STATUS_FAILURE_INVALID ->
+        "STATUS_FAILURE_INVALID: The generated APK or AndroidManifest.xml is invalid or corrupted."
+      android.content.pm.PackageInstaller.STATUS_FAILURE_INCOMPATIBLE ->
+        "STATUS_FAILURE_INCOMPATIBLE: The APK's minSdk/targetSdk or native architecture is incompatible with this phone."
+      android.content.pm.PackageInstaller.STATUS_FAILURE_STORAGE ->
+        "STATUS_FAILURE_STORAGE: Not enough free storage space on the device to install the APK."
+      android.content.pm.PackageInstaller.STATUS_FAILURE_ABORTED ->
+        "STATUS_FAILURE_ABORTED: Installation was cancelled by the user or blocked by Play Protect / Android Settings."
+      else -> "STATUS_FAILURE (Code $statusCode)"
+    }
+
+    val detailedError = buildString {
+      append("The project built an APK, but Android failed to install it on the device.\n\n")
+      append("Reason: $statusExplanation\n")
+      if (statusMessage.isNotBlank()) {
+        append("PackageInstaller Details: $statusMessage\n")
+      }
+      append("\nPlease check AndroidManifest.xml (exported attributes, authorities, permissions, activities) and build.gradle (applicationId, minSdk, targetSdk) to fix this installation failure.")
+    }
+
+    val appNameForStore = currentProjectName ?: "AppCoder"
+    val settings = com.itsaky.androidide.dialogs.ai.AppCoderSettingsStore(this)
+    settings.lastAppName = appNameForStore
+    settings.markTempFailedVersion(appNameForStore, detailedError)
+
+    runOnUiThread {
+      if (currentAiSplitState == AiSplitState.AI_EXPANDED_LEFT) {
+        setAiSplitState(AiSplitState.AI_COLLAPSED_LEFT)
+      }
+
+      val builder = DialogUtils.newMaterialDialogBuilder(this)
+        .setTitle("APK Installation Failed")
+        .setMessage(detailedError)
+        .setPositiveButton("Open AI Error Box") { dialog, _ ->
+          dialog.dismiss()
+          if (currentProjectName != null && projectsBaseDirPath != null) {
+            val intent = FileEditorActivity.newIntent(this, projectsBaseDirPath).apply {
+              putExtra(FileEditorActivity.EXTRA_PREFILL_APP_NAME, currentProjectName)
+              putExtra(FileEditorActivity.EXTRA_PREFILL_ERROR_TEXT, detailedError)
+              putExtra(FileEditorActivity.EXTRA_IS_AUTO_RETRY_ATTEMPT, false)
+            }
+            aiActivityLauncher.launch(intent)
+          } else {
+            Toast.makeText(this, getString(R.string.msg_cannot_open_ai_editor_project_details_missing), Toast.LENGTH_LONG).show()
+          }
+        }
+        .setNegativeButton(android.R.string.cancel) { dialog, _ ->
+          dialog.dismiss()
+        }
+
+      if (statusCode == android.content.pm.PackageInstaller.STATUS_FAILURE_CONFLICT && currentProjectFile != null) {
+        val pkg = com.itsaky.androidide.dialogs.ProjectFileUtils.findCommonPackageName(
+          currentProjectFile,
+          currentProjectName ?: "myapp",
+          emptyList()
+        )
+        builder.setNeutralButton("Uninstall Old App") { dialog, _ ->
+          dialog.dismiss()
+          val uninstallIntent = Intent(Intent.ACTION_DELETE, android.net.Uri.parse("package:$pkg"))
+          startActivity(uninstallIntent)
+        }
+      } else {
+        builder.setNeutralButton("Copy Error") { _, _ ->
+          com.itsaky.androidide.dialogs.ai.BrowserAiBridge.copyToClipboard(this, "Install Error", detailedError)
+          Toast.makeText(this, "Install error copied to clipboard!", Toast.LENGTH_SHORT).show()
+        }
+      }
+
+      builder.show()
+    }
+  }
+
+  override fun onNewIntent(intent: Intent?) {
+    super.onNewIntent(intent)
+    setIntent(intent)
+    handleIntentExtras(intent)
+    // If the project is already initialized and a new auto-build request came in, run immediately
+    if (shouldAutoBuildOnInit && !hasTriggeredInitialAutoBuild && !editorViewModel.isInitializing) {
+      hasTriggeredInitialAutoBuild = true
+      shouldAutoBuildOnInit = false
+      lifecycleScope.launch(Dispatchers.Main) {
+        delay(500L)
+        if (!isDestroyed && !isFinishing) {
+          invalidateOptionsMenu()
+          initiateAutoQuickRun()
+        }
       }
     }
   }
 
   override fun onProjectInitialized(result: InitializeResult) {
     super.onProjectInitialized(result)
-    if (AutoFixStateManager.isAutoFixModeGloballyActive) {
-      lifecycleScope.launch(Dispatchers.Main) {
-        delay(AI_FIX_RUN_DELAY_MS)
-        if (isDestroyed || isFinishing) return@launch
-        initiateAutoQuickRun()
-      }
-    }
+    // Auto-build is intentionally triggered in postProjectInit() AFTER setupProject() finishes
+    // and editorViewModel.isInitializing becomes false, so QuickRun is never skipped or cancelled.
   }
 
   override fun postProjectInit(isSuccessful: Boolean, failure: TaskExecutionResult.Failure?) {
     super.postProjectInit(isSuccessful, failure)
-    if (!isSuccessful && AutoFixStateManager.isAutoFixModeGloballyActive) {
-      Log.w(DEBUG_TAG, "postProjectInit: Project sync FAILED while AutoFix active.")
+    if (isSuccessful && shouldAutoBuildOnInit && !hasTriggeredInitialAutoBuild) {
+      hasTriggeredInitialAutoBuild = true
+      shouldAutoBuildOnInit = false
+      lifecycleScope.launch(Dispatchers.Main) {
+        invalidateOptionsMenu()
+        delay(600L)
+        if (isDestroyed || isFinishing) return@launch
+        editorBottomSheet?.state = BottomSheetBehavior.STATE_EXPANDED
+        initiateAutoQuickRun()
+      }
     }
   }
 
@@ -524,7 +1109,6 @@ open class EditorHandlerActivity : ProjectHandlerActivity(), IEditorHandler {
       false
     }
     if (!projectIsOpen) {
-      Log.d(TAG, "saveOpenedFiles: Project dir not set; skipping cache write.")
       isOpenedFilesSaved.set(true)
       return
     }
@@ -543,23 +1127,19 @@ open class EditorHandlerActivity : ProjectHandlerActivity(), IEditorHandler {
       false
     }
     if (!projectIsOpen) {
-      Log.d(TAG, "writeOpenedFilesCache: Project dir not set; skipping cache write.")
       isOpenedFilesSaved.set(true)
       return
     }
 
     if (selectedFile == null || openedFiles.isEmpty()) {
-      // Avoid enqueuing a background write with null; just clear local cache reference.
-      editorViewModel.writeOpenedFiles(null) // project is open; safe to clear persisted cache
+      editorViewModel.writeOpenedFiles(null)
       editorViewModel.openedFilesCache = null
-      log.debug("[onPause] No opened files. Opened files cache reset to null.")
       isOpenedFilesSaved.set(true)
       return
     }
     val cache = OpenedFilesCache(selectedFile = selectedFile.absolutePath, allFiles = openedFiles)
     editorViewModel.writeOpenedFiles(cache)
     editorViewModel.openedFilesCache = if (!isDestroying) cache else null
-    log.debug("[onPause] Opened files cache reset to {}", editorViewModel.openedFilesCache)
     isOpenedFilesSaved.set(true)
   }
 
@@ -641,7 +1221,6 @@ open class EditorHandlerActivity : ProjectHandlerActivity(), IEditorHandler {
     return if (index >= 0 && index < content.editorContainer.childCount) {
       content.editorContainer.getChildAt(index) as? CodeEditorView
     } else {
-      log.warn("getEditorAtIndex: Invalid index {} or child not a CodeEditorView. Child count: {}", index, content.editorContainer.childCount)
       null
     }
   }
@@ -667,10 +1246,7 @@ open class EditorHandlerActivity : ProjectHandlerActivity(), IEditorHandler {
       return null
     }
     val index = openFileAndGetIndex(file, range)
-    if (index < 0) {
-      log.warn("Failed to open file or get index for: {}", file.absolutePath)
-      return null
-    }
+    if (index < 0) return null
     val tab = content.tabs.getTabAt(index)
     if (tab != null && !tab.isSelected) {
       tab.select()
@@ -680,7 +1256,6 @@ open class EditorHandlerActivity : ProjectHandlerActivity(), IEditorHandler {
     return try {
       getEditorAtIndex(index)
     } catch (th: Throwable) {
-      log.error("Unable to get editor fragment at opened file index {}", index, th)
       null
     }
   }
@@ -692,18 +1267,15 @@ open class EditorHandlerActivity : ProjectHandlerActivity(), IEditorHandler {
       return openedFileIndex
     }
     if (!file.exists()) {
-      log.error("File does not exist, cannot open: {}", file.absolutePath)
       flashError("Error: File not found ${file.name}")
       return -1
     }
     if (!file.canRead()) {
-      log.error("File cannot be read, cannot open: {}", file.absolutePath)
       flashError("Error: Cannot read file ${file.name}")
       return -1
     }
 
     val position = editorViewModel.getOpenedFileCount()
-    log.info("Opening file at index {} file:{}", position, file)
     val editor = CodeEditorView(this, file, selection ?: Range.NONE)
     editor.layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
     content.editorContainer.addView(editor)
@@ -722,15 +1294,10 @@ open class EditorHandlerActivity : ProjectHandlerActivity(), IEditorHandler {
   }
 
   override fun findIndexOfEditorByFile(file: File?): Int {
-    if (file == null) {
-      log.warn("Cannot find index of a null file.")
-      return -1
-    }
+    if (file == null) return -1
     for (i in 0 until editorViewModel.getOpenedFileCount()) {
       val openedEditorFile: File = editorViewModel.getOpenedFile(i)
-      if (openedEditorFile == file) {
-        return i
-      }
+      if (openedEditorFile == file) return i
     }
     return -1
   }
@@ -760,11 +1327,8 @@ open class EditorHandlerActivity : ProjectHandlerActivity(), IEditorHandler {
   ): Boolean {
     val result = saveAllResult(progressConsumer)
     withContext(Dispatchers.Main) {
-      if (notify) {
-        flashSuccess(R.string.all_saved)
-      }
+      if (notify) flashSuccess(R.string.all_saved)
       if (result.gradleSaved && requestSync) {
-        log.info("Gradle files saved, setting isSyncNeeded to true.")
         editorViewModel.isSyncNeeded = true
       }
     }
@@ -795,34 +1359,18 @@ open class EditorHandlerActivity : ProjectHandlerActivity(), IEditorHandler {
     }
   }
 
-  private suspend fun saveResultInternal(index: Int, result: SaveResult) : Boolean {
-    if (index < 0 || index >= editorViewModel.getOpenedFileCount()) {
-      log.warn("saveResultInternal: Invalid index {}", index)
-      return false
-    }
-    val editorView = getEditorAtIndex(index) ?: run {
-      log.warn("saveResultInternal: No editor view at index {}", index)
-      return false
-    }
-    val fileName = editorView.file?.name ?: run {
-      log.warn("saveResultInternal: Editor at index {} has null file or name", index)
-      return false
-    }
+  private suspend fun saveResultInternal(index: Int, result: SaveResult): Boolean {
+    if (index < 0 || index >= editorViewModel.getOpenedFileCount()) return false
+    val editorView = getEditorAtIndex(index) ?: return false
+    val fileName = editorView.file?.name ?: return false
 
     val modified = editorView.isModified
-    if (!editorView.save()) {
-      log.warn("saveResultInternal: Failed to save file {}", fileName)
-      return false
-    }
+    if (!editorView.save()) return false
 
     val isGradle = fileName.endsWith(".gradle", ignoreCase = true) || fileName.endsWith(".gradle.kts", ignoreCase = true)
     val isXml: Boolean = fileName.endsWith(".xml", ignoreCase = true)
-    if (modified && isGradle) {
-      result.gradleSaved = true
-    }
-    if (modified && isXml) {
-      result.xmlSaved = true
-    }
+    if (modified && isGradle) result.gradleSaved = true
+    if (modified && isXml) result.xmlSaved = true
 
     withContext(Dispatchers.Main.immediate) {
       editorViewModel.areFilesModified = hasUnsavedFiles()
@@ -838,7 +1386,7 @@ open class EditorHandlerActivity : ProjectHandlerActivity(), IEditorHandler {
     getEditorAtIndex(i)?.isModified == true
   }
 
-  private suspend inline fun <T : Any?> performFileSave(crossinline action: suspend () -> T) : T {
+  private suspend inline fun <T : Any?> performFileSave(crossinline action: suspend () -> T): T {
     setFilesSaving(true)
     try {
       return action()
@@ -853,26 +1401,16 @@ open class EditorHandlerActivity : ProjectHandlerActivity(), IEditorHandler {
     }
   }
 
-  override fun areFilesModified(): Boolean {
-    return editorViewModel.areFilesModified
-  }
-
-  override fun areFilesSaving(): Boolean {
-    return editorViewModel.areFilesSaving
-  }
+  override fun areFilesModified(): Boolean = editorViewModel.areFilesModified
+  override fun areFilesSaving(): Boolean = editorViewModel.areFilesSaving
 
   override fun closeFile(index: Int, runAfter: () -> Unit) {
     if (index < 0 || index >= editorViewModel.getOpenedFileCount()) {
-      log.warn("Invalid file index {}. Cannot close.", index)
       runOnUiThread(runAfter)
       return
     }
-    val openedFile = editorViewModel.getOpenedFile(index)
-    log.info("Closing file: {}", openedFile)
     val editor = getEditorAtIndex(index)
-
     if (editor?.isModified == true) {
-      log.info("File has been modified: {}", openedFile)
       notifyFilesUnsaved(listOfNotNull(editor)) {
         closeFile(index, runAfter)
       }
@@ -884,8 +1422,6 @@ open class EditorHandlerActivity : ProjectHandlerActivity(), IEditorHandler {
     content.tabs.removeTabAt(index)
     if (index < content.editorContainer.childCount) {
       content.editorContainer.removeViewAt(index)
-    } else {
-      log.warn("Attempted to remove view at index {} but container child count is {}", index, content.editorContainer.childCount)
     }
 
     editorViewModel.areFilesModified = hasUnsavedFiles()
@@ -894,21 +1430,14 @@ open class EditorHandlerActivity : ProjectHandlerActivity(), IEditorHandler {
   }
 
   override fun closeOthers() {
-    if (editorViewModel.getOpenedFileCount() <= 1) {
-      return
-    }
+    if (editorViewModel.getOpenedFileCount() <= 1) return
     val currentEditorIndex = editorViewModel.getCurrentFileIndex()
-    if (currentEditorIndex == -1 && editorViewModel.getOpenedFileCount() > 0) {
-      log.warn("closeOthers called with no current file selected, but multiple files open.")
-    }
 
     val unsavedEditors = mutableListOf<CodeEditorView>()
     for (i in 0 until editorViewModel.getOpenedFileCount()) {
       if (i == currentEditorIndex) continue
       getEditorAtIndex(i)?.let { editor ->
-        if (editor.isModified) {
-          unsavedEditors.add(editor)
-        }
+        if (editor.isModified) unsavedEditors.add(editor)
       }
     }
 
@@ -966,10 +1495,7 @@ open class EditorHandlerActivity : ProjectHandlerActivity(), IEditorHandler {
 
     val mappedFilePaths = unsavedEditors.mapNotNull { it.file?.absolutePath }
     if (mappedFilePaths.isEmpty()) {
-      if (unsavedEditors.any { it.isModified }) {
-        log.warn("notifyFilesUnsaved: Some modified editors have no file path but are marked modified.")
-        unsavedEditors.forEach { it.markAsSaved() }
-      }
+      unsavedEditors.forEach { it.markAsSaved() }
       runOnUiThread(invokeAfter)
       return
     }
@@ -996,9 +1522,7 @@ open class EditorHandlerActivity : ProjectHandlerActivity(), IEditorHandler {
   @Subscribe(threadMode = ThreadMode.MAIN)
   fun onFileRenamed(event: FileRenameEvent) {
     val index = findIndexOfEditorByFile(event.file)
-    if (index < 0 || index >= content.tabs.tabCount) {
-      return
-    }
+    if (index < 0 || index >= content.tabs.tabCount) return
     val editor = getEditorAtIndex(index) ?: return
     editorViewModel.updateFile(index, event.newFile)
     editor.updateFile(event.newFile)
@@ -1010,25 +1534,19 @@ open class EditorHandlerActivity : ProjectHandlerActivity(), IEditorHandler {
     editorViewModel.areFilesModified = true
     val changedFile = event.file.toFile()
     val index = findIndexOfEditorByFile(changedFile)
-    if (index == -1) {
-      return
-    }
+    if (index == -1) return
     val tab = content.tabs.getTabAt(index) ?: return
-    if (tab.text?.startsWith('*') == true) {
-      return
-    }
+    if (tab.text?.startsWith('*') == true) return
     tab.text = "*${tab.text}"
   }
 
   private fun updateTabs() {
     lifecycleScope.launch(Dispatchers.Default) {
       val files = editorViewModel.getOpenedFiles()
-      if (files.isEmpty() && content.tabs.tabCount == 0) {
-        return@launch
-      }
+      if (files.isEmpty() && content.tabs.tabCount == 0) return@launch
 
       val dupliCount = mutableMapOf<String, Int>()
-      val names = MutableIntObjectMap<Pair<String, @DrawableRes Int>>()
+      val names = MutableIntObjectMap<Pair<String, Int>>()
       val nameBuilder = UniqueNameBuilder<File>("", File.separator)
 
       files.forEach { file ->
@@ -1047,9 +1565,7 @@ open class EditorHandlerActivity : ProjectHandlerActivity(), IEditorHandler {
         } else {
           file.name
         }
-        if (isModified) {
-          name = "*$name"
-        }
+        if (isModified) name = "*$name"
         names.put(index, name to FileExtension.Factory.forFile(file).icon)
       }
 
@@ -1068,7 +1584,6 @@ open class EditorHandlerActivity : ProjectHandlerActivity(), IEditorHandler {
   }
 
   fun clearCapturedBuildLog() {
-    Log.d(DEBUG_TAG, "clearCapturedBuildLog called")
     buildLogBuilder.clear()
   }
 

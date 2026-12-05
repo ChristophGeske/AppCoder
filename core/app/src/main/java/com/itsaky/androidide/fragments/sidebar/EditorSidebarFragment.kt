@@ -18,6 +18,7 @@
 package com.itsaky.androidide.fragments.sidebar
 
 import android.os.Bundle
+import android.util.Log
 import android.view.View
 import android.view.ViewGroup.MarginLayoutParams
 import androidx.core.graphics.Insets
@@ -62,6 +63,45 @@ class EditorSidebarFragment : FragmentWithBinding<FragmentEditorSidebarBinding>(
   override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
     super.onViewCreated(view, savedInstanceState)
     EditorSidebarActions.setup(this)
+
+    val activity = requireActivity() as? com.itsaky.androidide.activities.editor.EditorHandlerActivity
+    if (activity != null) {
+      try {
+        // Find the NavigationRailView or NavigationView inside the sidebar layout
+        val navView = view.findViewById<View>(com.itsaky.androidide.R.id.navigation)
+          ?: view.findViewById<com.google.android.material.navigationrail.NavigationRailView>(com.itsaky.androidide.R.id.navigation)
+
+        if (navView is com.google.android.material.navigationrail.NavigationRailView) {
+          navView.setOnItemSelectedListener { item ->
+            // If the item title or ID relates to AI, open FileEditorActivity instead of navigating
+            if (item.title?.toString()?.contains("AI", ignoreCase = true) == true ||
+              item.title?.toString()?.contains("Generator", ignoreCase = true) == true) {
+
+              val projectManager = com.itsaky.androidide.projects.internal.ProjectManagerImpl.getInstance()
+              val currentProjectFile = try {
+                projectManager.projectDir.takeIf { it.exists() }
+              } catch (_: Throwable) {
+                null
+              }
+              val baseAppName = currentProjectFile?.name?.substringBeforeLast("_v") ?: ""
+              val projectsBaseDirPath = currentProjectFile?.parentFile?.absolutePath
+                ?: com.itsaky.androidide.utils.Environment.PROJECTS_DIR.absolutePath
+
+              val intent = com.itsaky.androidide.dialogs.FileEditorActivity.newIntent(activity, projectsBaseDirPath).apply {
+                if (baseAppName.isNotBlank()) {
+                  putExtra(com.itsaky.androidide.dialogs.FileEditorActivity.EXTRA_PREFILL_APP_NAME, baseAppName)
+                }
+              }
+              activity.startActivity(intent)
+              return@setOnItemSelectedListener true
+            }
+            false
+          }
+        }
+      } catch (t: Throwable) {
+        Log.e("EditorSidebarFragment", "Failed to hook AI menu listener", t)
+      }
+    }
   }
 
   /**

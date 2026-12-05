@@ -2,24 +2,20 @@ package com.itsaky.androidide.dialogs
 
 import android.util.Log
 import com.itsaky.androidide.models.NewProjectDetails
+import com.itsaky.androidide.templates.BooleanParameter
+import com.itsaky.androidide.templates.EnumParameter
 import com.itsaky.androidide.templates.Language
 import com.itsaky.androidide.templates.ProjectTemplate
 import com.itsaky.androidide.templates.ProjectTemplateRecipeResult
 import com.itsaky.androidide.templates.RecipeExecutor
 import com.itsaky.androidide.templates.Sdk
-import com.itsaky.androidide.templates.Parameter
+import com.itsaky.androidide.templates.StringParameter
 import com.itsaky.androidide.templates.impl.basicActivity.basicActivityProject
 import com.itsaky.androidide.utils.TemplateRecipeExecutor
-import com.itsaky.androidide.templates.StringParameter
-import com.itsaky.androidide.templates.EnumParameter
-import com.itsaky.androidide.templates.BooleanParameter
 import java.io.File
 import java.io.IOException
-import java.util.Comparator
 import java.util.Locale
 import kotlin.concurrent.thread
-import com.itsaky.androidide.dialogs.ViewModelFileEditorBridge
-import com.itsaky.androidide.dialogs.AiWorkflowState
 
 class ProjectOperationsHandler(
     private val projectsBaseDir: File,
@@ -41,6 +37,85 @@ class ProjectOperationsHandler(
         return projectDir.exists() && projectDir.isDirectory
     }
 
+    fun renameProjectAndVersions(oldName: String, newName: String): Boolean {
+        if (oldName.isBlank() || newName.isBlank() || oldName.equals(newName, ignoreCase = true)) {
+            return false
+        }
+        val oldDir = File(projectsBaseDir, oldName)
+        val newDir = File(projectsBaseDir, newName)
+        if (!oldDir.exists() || newDir.exists()) {
+            return false
+        }
+        return try {
+            if (!oldDir.renameTo(newDir)) return false
+
+            // Rename all versioned snapshots (e.g., OldName_v1 -> NewName_v1)
+            val prefix = "${oldName}_v"
+            projectsBaseDir.listFiles { f -> f.isDirectory && f.name.startsWith(prefix) }
+                ?.forEach { verDir ->
+                    val suffix = verDir.name.removePrefix(oldName) // "_v1"
+                    verDir.renameTo(File(projectsBaseDir, "$newName$suffix"))
+                }
+            true
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to rename project '$oldName' to '$newName'", e)
+            false
+        }
+    }
+
+    /**
+     * Synchronous template creation used by Browser Subscription Mode so pasted files
+     * can be applied directly without triggering the API workflow coordinator.
+     */
+    @Throws(IOException::class)
+    fun createNewProjectFromTemplateSync(appName: String, appDescription: String): File {
+        val projectDir = File(projectsBaseDir, appName)
+        if (projectDir.exists() && projectDir.isDirectory) {
+            return projectDir
+        }
+
+        val packageName = createPackageName(appName)
+        val projectDetails = NewProjectDetails().apply {
+            this.name = appName
+            this.packageName = packageName
+            this.minSdk = 21
+            this.targetSdk = 34
+            this.language = "kotlin"
+            this.savePath = projectsBaseDir.absolutePath
+        }
+
+        val template: ProjectTemplate = basicActivityProject()
+        val iterator = template.parameters.iterator()
+        try {
+            (iterator.next() as? StringParameter)?.setValue(projectDetails.name)
+            (iterator.next() as? StringParameter)?.setValue(projectDetails.packageName)
+            (iterator.next() as? StringParameter)?.setValue(projectDetails.savePath)
+            val langEnum = if (projectDetails.language == "kotlin") Language.Kotlin else Language.Java
+            (iterator.next() as? EnumParameter<Language>)?.setValue(langEnum)
+            val sdkEnum = Sdk.values().find { it.api == projectDetails.minSdk } ?: Sdk.Lollipop
+            (iterator.next() as? EnumParameter<Sdk>)?.setValue(sdkEnum)
+            if (iterator.hasNext()) {
+                (iterator.next() as? BooleanParameter)?.setValue(langEnum == Language.Kotlin)
+            }
+        } catch (e: Exception) {
+            throw IOException("Failed to set template parameters using iterator: ${e.message}", e)
+        }
+
+        val executor: RecipeExecutor = TemplateRecipeExecutor()
+        val result: ProjectTemplateRecipeResult? = template.recipe.execute(executor)
+
+        val createdProjectDir = result?.data?.projectDir
+            ?: throw IOException("Template execution failed or did not return project directory.")
+
+        ProjectFileUtils.saveProjectMeta(createdProjectDir, appName, appDescription)
+        ProjectFileUtils.configureDevBridgeInProject(
+            projectDir = createdProjectDir,
+            projectName = appName,
+            enableDevBridge = ProjectFileUtils.isDevBuildEnabled
+        )
+        return createdProjectDir
+    }
+
     fun createNewProjectFromTemplate(appName: String, appDescription: String) {
         Log.i(TAG, "createNewProjectFromTemplate called for app: $appName")
         logViaBridge("Starting new project template creation for: $appName\n")
@@ -48,63 +123,51 @@ class ProjectOperationsHandler(
 
         thread {
             try {
-                val packageName = createPackageName(appName)
                 val projectDir = File(projectsBaseDir, appName)
-
                 if (projectDir.exists()) {
                     errorViaBridge("Project directory '$appName' already exists.", null)
                     return@thread
                 }
-
-                val projectDetails = NewProjectDetails().apply {
-                    this.name = appName
-                    this.packageName = packageName
-                    this.minSdk = 21
-                    this.targetSdk = 34
-                    this.language = "kotlin"
-                    this.savePath = projectsBaseDir.absolutePath
-                }
-
-                val template: ProjectTemplate = basicActivityProject()
-                val iterator = template.parameters.iterator()
-                try {
-                    (iterator.next() as? StringParameter)?.setValue(projectDetails.name)
-                    (iterator.next() as? StringParameter)?.setValue(projectDetails.packageName)
-                    (iterator.next() as? StringParameter)?.setValue(projectDetails.savePath)
-                    val langEnum = if (projectDetails.language == "kotlin") Language.Kotlin else Language.Java
-                    (iterator.next() as? EnumParameter<Language>)?.setValue(langEnum)
-                    val sdkEnum = Sdk.values().find { it.api == projectDetails.minSdk } ?: Sdk.Lollipop
-                    (iterator.next() as? EnumParameter<Sdk>)?.setValue(sdkEnum)
-                    if (iterator.hasNext()) { (iterator.next() as? BooleanParameter)?.setValue(langEnum == Language.Kotlin) }
-                } catch (e: Exception) {
-                    throw IOException("Failed to set template parameters using iterator: ${e.message}", e)
-                }
-
-
-                val executor: RecipeExecutor = TemplateRecipeExecutor()
-                val result: ProjectTemplateRecipeResult? = template.recipe.execute(executor)
-
-                if (result?.data?.projectDir != null) {
-                    val createdProjectDir = result.data.projectDir
-                    Log.i(TAG, "Template created successfully. Calling bridge with description.")
-                    bridge.onTemplateProjectCreatedBridge(createdProjectDir, appName, appDescription)
-                } else {
-                    throw IOException("Template execution failed or did not return project directory.")
-                }
+                val createdProjectDir = createNewProjectFromTemplateSync(appName, appDescription)
+                Log.i(TAG, "Template created successfully. Calling bridge with description.")
+                bridge.onTemplateProjectCreatedBridge(createdProjectDir, appName, appDescription)
             } catch (e: Exception) {
                 errorViaBridge("Failed to create project template: ${e.message}", e)
             }
         }
     }
 
-    private fun createPackageName(appName: String): String {
-        val sanitizedName = appName.filter { it.isLetterOrDigit() }.lowercase(Locale.getDefault())
-        return "com.example.${sanitizedName.ifEmpty { "myapp" }}"
+    fun createPackageName(appName: String): String {
+        val cleaned = appName
+            .lowercase()
+            .replace(Regex("[^a-z0-9]"), "")
+            .ifBlank { "myapp" }
+
+        val reserved = setOf(
+            "abstract", "assert", "boolean", "break", "byte", "case", "catch", "char",
+            "class", "const", "continue", "default", "do", "double", "else", "enum",
+            "extends", "final", "finally", "float", "for", "goto", "if", "implements",
+            "import", "instanceof", "int", "interface", "long", "native", "new",
+            "package", "private", "protected", "public", "return", "short", "static",
+            "strictfp", "super", "switch", "synchronized", "this", "throw", "throws",
+            "transient", "try", "void", "volatile", "while", "object", "fun", "val", "var"
+        )
+
+        val safeSegment = when {
+            cleaned.first().isDigit() -> "app$cleaned"
+            cleaned in reserved -> "${cleaned}app"
+            else -> cleaned
+        }
+        return "com.example.$safeSegment"
     }
 
     fun listExistingProjectNames(): List<String> {
-        return projectsBaseDir.listFiles { file -> file.isDirectory }
+        if (!projectsBaseDir.exists()) projectsBaseDir.mkdirs()
+        return projectsBaseDir.listFiles { file ->
+            file.isDirectory && !file.name.startsWith(".")
+        }
             ?.map { it.name.substringBeforeLast("_v") }
+            ?.filter { it.isNotBlank() }
             ?.distinct()
             ?.sorted()
             ?: emptyList()
@@ -142,10 +205,6 @@ class ProjectOperationsHandler(
         }
     }
 
-    /**
-     * Stores [sourceProjectDir] as a new version. NOTE: only call this for code that is known to
-     * build and install; the normal path is AppVersionStore.onInstallSucceeded().
-     */
     fun createVersionedCopy(sourceProjectDir: File, baseProjectName: String): File? {
         return try {
             val dir = AppVersionStore.commitVerifiedVersion(sourceProjectDir)

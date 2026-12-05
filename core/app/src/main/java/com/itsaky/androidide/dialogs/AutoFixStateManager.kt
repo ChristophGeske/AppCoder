@@ -13,7 +13,14 @@ object AutoFixStateManager {
     var autoFixAttemptsRemainingGlobal: Int = 0
         private set
 
+    var activeProjectName: String? = null
+
     const val MAX_GLOBAL_AUTO_FIX_ATTEMPTS = 3 // Error fixing loop runs for 3 itterations
+
+    fun isAutoFixActiveForProject(projectName: String): Boolean {
+        return isAutoFixModeGloballyActive &&
+                (activeProjectName == null || activeProjectName.equals(projectName.substringBeforeLast("_v"), ignoreCase = true))
+    }
 
     fun enableAutoFixMode(initialDescription: String) {
         if (initialDescription.isBlank()) {

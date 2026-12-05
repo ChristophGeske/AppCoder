@@ -305,15 +305,49 @@ abstract class BaseEditorActivity : EdgeToEdgeIDEActivity(), TabLayout.OnTabSele
       return
     }
 
-    val packageName = onResult(this, intent) ?: return
+    val status = intent.getIntExtra(
+      android.content.pm.PackageInstaller.EXTRA_STATUS,
+      android.content.pm.PackageInstaller.STATUS_FAILURE
+    )
+    val statusMessage = intent.getStringExtra(
+      android.content.pm.PackageInstaller.EXTRA_STATUS_MESSAGE
+    ).orEmpty()
+
+    // If Android is asking the user to confirm the system install prompt, let onResult launch it
+    if (status == android.content.pm.PackageInstaller.STATUS_PENDING_USER_ACTION) {
+      onResult(this, intent)
+      return
+    }
+
+    val packageName = onResult(this, intent)
+    if (packageName == null || status != android.content.pm.PackageInstaller.STATUS_SUCCESS) {
+      onApkInstallationFailed(status, statusMessage)
+      return
+    }
+
+    // 1. Commit verified version snapshot now that APK built and installed
+    com.itsaky.androidide.dialogs.AppVersionStore.onInstallSucceeded(packageName)
+
+    // 2. Clear auto-fix and last-opened-project so reopening IDE goes to Start/AI Menu
+    com.itsaky.androidide.dialogs.AutoFixStateManager.disableAutoFixMode()
+    com.itsaky.androidide.preferences.internal.GeneralPreferences.lastOpenedProject =
+      com.itsaky.androidide.preferences.internal.GeneralPreferences.NO_OPENED_PROJECT
 
     if (BuildPreferences.launchAppAfterInstall) {
       IntentUtils.launchApp(this, packageName)
+      finish()
       return
     }
 
     Snackbar.make(content.realContainer, string.msg_action_open_application, Snackbar.LENGTH_LONG)
-      .setAction(string.yes) { IntentUtils.launchApp(this, packageName) }.show()
+      .setAction(string.yes) {
+        IntentUtils.launchApp(this, packageName)
+        finish()
+      }.show()
+  }
+
+  protected open fun onApkInstallationFailed(statusCode: Int, statusMessage: String) {
+    log.error("APK installation failed with status={} message={}", statusCode, statusMessage)
   }
 
   override fun onCreate(savedInstanceState: Bundle?) {
@@ -760,8 +794,7 @@ abstract class BaseEditorActivity : EdgeToEdgeIDEActivity(), TabLayout.OnTabSele
         content.also {
           it.realContainer.pivotX = it.realContainer.width.toFloat() / 2f
           it.realContainer.pivotY =
-            (it.realContainer.height.toFloat() / 2f) + (systemBarInsets?.run { bottom - top }
-              ?: 0)
+            (it.realContainer.height.toFloat() / 2f) + (systemBarInsets?.run { bottom - top } ?: 0)
           it.viewContainer.viewTreeObserver.removeOnGlobalLayoutListener(this)
         }
       }

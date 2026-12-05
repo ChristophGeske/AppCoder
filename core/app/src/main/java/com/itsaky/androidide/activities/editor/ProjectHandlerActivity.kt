@@ -17,17 +17,16 @@
 
 package com.itsaky.androidide.activities.editor
 
-import android.os.Handler
-import android.os.Looper
 import android.content.Intent
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.Gravity
 import android.view.ViewGroup.MarginLayoutParams
 import android.widget.CheckBox
 import androidx.activity.viewModels
 import androidx.annotation.GravityInt
 import androidx.appcompat.app.AlertDialog
-import androidx.lifecycle.lifecycleScope
 import com.blankj.utilcode.util.SizeUtils
 import com.blankj.utilcode.util.ThreadUtils
 import com.itsaky.androidide.R
@@ -42,7 +41,6 @@ import com.itsaky.androidide.handlers.LspHandler.destroyLanguageServers
 import com.itsaky.androidide.lookup.Lookup
 import com.itsaky.androidide.lsp.IDELanguageClientImpl
 import com.itsaky.androidide.lsp.java.utils.CancelChecker
-import com.itsaky.androidide.models.ApkMetadata
 import com.itsaky.androidide.preferences.internal.GeneralPreferences
 import com.itsaky.androidide.projects.GradleProject
 import com.itsaky.androidide.projects.android.AndroidModule
@@ -74,7 +72,6 @@ import com.itsaky.androidide.utils.withIcon
 import com.itsaky.androidide.viewmodel.BuildVariantsViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.CompletableFuture
 import java.util.regex.Pattern
@@ -108,7 +105,6 @@ abstract class ProjectHandlerActivity : BaseEditorActivity() {
   private val buildServiceConnection = GradleBuildServiceConnnection()
 
   companion object {
-
     const val STATE_KEY_FROM_SAVED_INSTANACE = "ide.editor.isFromSavedInstance"
     const val STATE_KEY_SHOULD_INITIALIZE = "ide.editor.isInitializing"
   }
@@ -141,16 +137,12 @@ abstract class ProjectHandlerActivity : BaseEditorActivity() {
 
     editorViewModel._isSyncNeeded.observe(this) { isSyncNeeded ->
       if (!isSyncNeeded) {
-        // dismiss if already showing
         syncNotificationFlashbar?.dismiss()
         return@observe
       }
-
       if (syncNotificationFlashbar?.isShowing() == true) {
-        // already shown
         return@observe
       }
-
       notifySyncNeeded()
     }
 
@@ -168,18 +160,13 @@ abstract class ProjectHandlerActivity : BaseEditorActivity() {
   override fun onPause() {
     super.onPause()
     if (isDestroying) {
-      // reset these values here
-      // sometimes, when the IDE closed and reopened instantly, these values prevent initialization
-      // of the project
       ProjectManagerImpl.getInstance().destroy()
-
       editorViewModel.isInitializing = false
       editorViewModel.isBuildInProgress = false
     }
   }
 
   override fun preDestroy() {
-
     syncNotificationFlashbar?.dismiss()
     syncNotificationFlashbar = null
 
@@ -187,7 +174,6 @@ abstract class ProjectHandlerActivity : BaseEditorActivity() {
       releaseServerListener()
       this.initializingFuture?.cancel(true)
       this.initializingFuture = null
-
       closeProject(false)
     }
 
@@ -198,7 +184,6 @@ abstract class ProjectHandlerActivity : BaseEditorActivity() {
     super.preDestroy()
 
     if (isDestroying) {
-
       try {
         stopLanguageServers()
       } catch (err: Exception) {
@@ -212,13 +197,10 @@ abstract class ProjectHandlerActivity : BaseEditorActivity() {
         log.error("Unable to unbind service")
       } finally {
         Lookup.getDefault().apply {
-
           (lookup(BuildService.KEY_BUILD_SERVICE) as? GradleBuildService?)
             ?.setEventListener(null)
-
           unregister(BuildService.KEY_BUILD_SERVICE)
         }
-
         mBuildEventListener.release()
         editorViewModel.isBoundToBuildSerice = false
       }
@@ -264,7 +246,6 @@ abstract class ProjectHandlerActivity : BaseEditorActivity() {
       .build()
 
     this.syncNotificationFlashbar?.showOnUiThread()
-
   }
 
   fun startServices() {
@@ -294,12 +275,6 @@ abstract class ProjectHandlerActivity : BaseEditorActivity() {
     initLspClient()
   }
 
-  /**
-   * Initialize (sync) the project.
-   *
-   * @param buildVariantsProvider A function which returns the map of project paths to the selected build variants.
-   *    This function is called asynchronously.
-   */
   fun initializeProject(buildVariantsProvider: () -> Map<String, String>) {
     executeWithProgress { progress ->
       executeAsyncProvideError(buildVariantsProvider::invoke) { result, error ->
@@ -324,44 +299,25 @@ abstract class ProjectHandlerActivity : BaseEditorActivity() {
   fun initializeProject() {
     val currentVariants = buildVariantsViewModel._buildVariants.value
 
-    // no information about the build variants is available
-    // use the default variant selections
     if (currentVariants == null) {
-      log.debug(
-        "No variant selection information available. Default build variants will be selected."
-      )
       initializeProject(emptyMap())
       return
     }
 
-    // variant selection information is available
-    // but there are updated & unsaved variant selections
-    // use the updated variant selections to initialize the project
     if (buildVariantsViewModel.updatedBuildVariants.isNotEmpty()) {
       val newSelections = currentVariants.toMutableMap()
       newSelections.putAll(buildVariantsViewModel.updatedBuildVariants)
       initializeProject {
-        newSelections.mapToSelectedVariants().also {
-          log.debug("Initializing project with new build variant selections: {}", it)
-        }
+        newSelections.mapToSelectedVariants()
       }
       return
     }
 
-    // variant selection information is available but no variant selections have been updated
-    // the user might be trying to sync the project from options menu
-    // initialize the project with the existing selected variants
     initializeProject {
-      log.debug("Re-initializing project with existing build variant selections")
       currentVariants.mapToSelectedVariants()
     }
   }
 
-  /**
-   * Initialize (sync) the project.
-   *
-   * @param buildVariants A map of project paths to the selected build variants.
-   */
   fun initializeProject(buildVariants: Map<String, String>) {
     val manager = ProjectManagerImpl.getInstance()
     val projectDir = manager.projectDir
@@ -371,15 +327,10 @@ abstract class ProjectHandlerActivity : BaseEditorActivity() {
     }
 
     val initialized = manager.projectInitialized && manager.cachedInitResult != null
-    log.debug("Is project initialized: {}", initialized)
-    // When returning after a configuration change between the initialization process,
-    // we do not want to start another project initialization
     if (isFromSavedInstance && initialized && !shouldInitialize) {
-      log.debug("Skipping init process because initialized && !wasInitializing")
       return
     }
 
-    //noinspection ConstantConditions
     ThreadUtils.runOnUiThread { preProjectInit() }
 
     val buildService = Lookup.getDefault().lookup(BuildService.KEY_BUILD_SERVICE)
@@ -395,14 +346,9 @@ abstract class ProjectHandlerActivity : BaseEditorActivity() {
 
     this.initializingFuture =
       if (shouldInitialize || (!isFromSavedInstance && !initialized)) {
-        log.debug("Sending init request to tooling server..")
         buildService.initializeProject(createProjectInitParams(projectDir, buildVariants))
       } else {
-        // The project initialization was in progress before the configuration change
-        // In this case, we should not start another project initialization
-        log.debug("Using cached initialize result as the project is already initialized")
         CompletableFuture.supplyAsync {
-          log.warn("GradleProject has already been initialized. Skipping initialization process.")
           manager.cachedInitResult
         }
       }
@@ -415,28 +361,18 @@ abstract class ProjectHandlerActivity : BaseEditorActivity() {
           log.error("An error occurred initializing the project with Tooling API", error)
         }
 
-        // --- START NEW LOGIC ---
-        // Check if we are in an active auto-fix cycle.
         val autoFixActive = AutoFixStateManager.isAutoFixModeGloballyActive
-
-        // If we are in an auto-fix cycle, a failed sync should not stop the process.
-        // We must proceed to the full build to see the real error.
         if (autoFixActive) {
-          log.warn("Project sync failed during auto-fix cycle. Forcing auto-run to trigger the full build.")
           runOnUiThread {
-            // We still need to update the UI status for the user
             setStatus(getString(string.msg_project_initialization_failed))
             editorViewModel.isInitializing = false
-            // Now, trigger the build that the user would have had to do manually!
             initiateAutoQuickRun()
           }
         } else {
-          // Original behavior for manual operations: stop on failed sync.
           runOnUiThread {
             postProjectInit(false, result?.failure)
           }
         }
-        // --- END NEW LOGIC ---
         return@whenCompleteAsync
       }
 
@@ -448,7 +384,9 @@ abstract class ProjectHandlerActivity : BaseEditorActivity() {
     if (com.itsaky.androidide.preferences.internal.BuildPreferences.gradleInstallationDir.isBlank()) {
       return com.itsaky.androidide.tooling.api.messages.GradleDistributionParams.WRAPPER
     }
-    return com.itsaky.androidide.tooling.api.messages.GradleDistributionParams.forInstallationDir(com.itsaky.androidide.preferences.internal.BuildPreferences.gradleInstallationDir)
+    return com.itsaky.androidide.tooling.api.messages.GradleDistributionParams.forInstallationDir(
+      com.itsaky.androidide.preferences.internal.BuildPreferences.gradleInstallationDir
+    )
   }
 
   private fun createProjectInitParams(
@@ -457,7 +395,7 @@ abstract class ProjectHandlerActivity : BaseEditorActivity() {
   ): InitializeProjectParams {
     return InitializeProjectParams(
       projectDir.absolutePath,
-      getGradleDistributionParams(), // <-- CHANGE TO THIS
+      getGradleDistributionParams(),
       createAndroidParams(buildVariants)
     )
   }
@@ -466,12 +404,10 @@ abstract class ProjectHandlerActivity : BaseEditorActivity() {
     if (buildVariants.isEmpty()) {
       return AndroidInitializationParams.DEFAULT
     }
-
     return AndroidInitializationParams(buildVariants)
   }
 
   private fun releaseServerListener() {
-    // Release reference to server listener in order to prevent memory leak
     (Lookup.getDefault().lookup(BuildService.KEY_BUILD_SERVICE) as? GradleBuildService?)
       ?.setServerListener(null)
   }
@@ -480,13 +416,11 @@ abstract class ProjectHandlerActivity : BaseEditorActivity() {
     try {
       destroyLanguageServers(isChangingConfigurations)
     } catch (err: Throwable) {
-      log.error("Unable to stop editor services. Please report this issue.", err)
+      log.error("Unable to stop editor services.", err)
     }
   }
 
   protected fun onGradleBuildServiceConnected(service: GradleBuildService) {
-    log.info("Connected to Gradle build service")
-
     buildServiceConnection.onConnected = null
     editorViewModel.isBoundToBuildSerice = true
     Lookup.getDefault().update(BuildService.KEY_BUILD_SERVICE, service)
@@ -498,16 +432,8 @@ abstract class ProjectHandlerActivity : BaseEditorActivity() {
         resetMemUsageChart()
 
         service.metadata().whenComplete { metadata, err ->
-          if (metadata == null || err != null) {
-            log.error("Failed to get tooling server metadata")
-            return@whenComplete
-          }
-
+          if (metadata == null || err != null) return@whenComplete
           if (pid != metadata.pid) {
-            log.warn(
-              "Tooling server pid mismatch. Expected: {}, Actual: {}. Replacing memory watcher...",
-              pid, metadata.pid
-            )
             memoryUsageWatcher.watchProcess(metadata.pid, PROC_GRADLE_TOOLING)
             resetMemUsageChart()
           }
@@ -523,7 +449,6 @@ abstract class ProjectHandlerActivity : BaseEditorActivity() {
   protected open fun onProjectInitialized(result: InitializeResult) {
     val manager = ProjectManagerImpl.getInstance()
     if (isFromSavedInstance && manager.projectInitialized && result == manager.cachedInitResult) {
-      log.debug("Not setting up project as this a configuration change")
       return
     }
 
@@ -571,82 +496,60 @@ abstract class ProjectHandlerActivity : BaseEditorActivity() {
     editorViewModel.isInitializing = false
     manager.projectInitialized = true
 
-    initiateAutoQuickRun()
+    // FIXED: Do NOT unconditionally call initiateAutoQuickRun() here!
+    // EditorHandlerActivity.onProjectInitialized() will trigger initiateAutoQuickRun()
+    // ONLY when EXTRA_AUTO_BUILD_PROJECT == true.
 
     if (mFindInProjectDialog?.isShowing == true) {
       mFindInProjectDialog!!.dismiss()
     }
-
-    mFindInProjectDialog = null // Create the dialog again if needed
+    mFindInProjectDialog = null
   }
 
   protected fun initiateAutoQuickRun() {
-    log.info("Initiating automatic Quick Run after project initialization.")
+    log.info("Initiating automatic Quick Run.")
 
-    // Simple delay to ensure the UI is ready
     Handler(Looper.getMainLooper()).postDelayed({
       try {
+        val buildService = Lookup.getDefault().lookup(BuildService.KEY_BUILD_SERVICE)
+        if (buildService?.isBuildInProgress == true) {
+          log.info("Build is already in progress; skipping duplicate Quick Run click.")
+          return@postDelayed
+        }
+
         val manager = ProjectManagerImpl.getInstance()
-        val workspace = manager.getWorkspace() ?: run {
-          log.error("Cannot auto quick run: Workspace not available.")
-          return@postDelayed
-        }
+        val workspace = manager.getWorkspace() ?: return@postDelayed
+        workspace.getSubProjects().filterIsInstance<AndroidModule>().firstOrNull { it.isApplication } ?: return@postDelayed
 
-        // Find the first application module
-        val module = workspace.getSubProjects().filterIsInstance<AndroidModule>().firstOrNull { it.isApplication } ?: run {
-          log.error("Cannot auto quick run: No application module found.")
-          return@postDelayed
-        }
-
-        // Find and click the Quick Run button by searching all menu items
         val toolbar = content.editorToolbar
-        var found = false
-
         for (i in 0 until toolbar.menu.size()) {
           val item = toolbar.menu.getItem(i)
-
-          // Look for menu items that contain "run" in their title or content description
           if (item.title?.toString()?.contains("run", ignoreCase = true) == true ||
-            item.contentDescription?.toString()?.contains("run", ignoreCase = true) == true) {
-
-            log.info("Found Quick Run menu item: '${item.title}', trying to click it")
+            item.contentDescription?.toString()?.contains("run", ignoreCase = true) == true
+          ) {
             toolbar.menu.performIdentifierAction(item.itemId, 0)
-            found = true
             break
           }
         }
-
-        if (!found) {
-          log.error("Could not find Run button in the toolbar - no matching menu item found")
-        }
       } catch (e: Exception) {
-        log.error("Error during automatic Quick Run simulation", e)
-        // Add UI feedback if needed, ensuring it runs on the main thread
-        runOnUiThread {
-          flashError("Error trying to auto-run: ${e.message}")
-        }
+        log.error("Error during automatic Quick Run", e)
       }
-    }, 1000) // 1 second delay
+    }, 800)
   }
 
   protected fun installApk(apk: File) {
     runOnUiThread {
-      log.debug("Auto Quick Run: Installing APK: {}", apk)
-      if (!apk.exists()) {
-        log.error("Auto Quick Run: APK file does not exist!")
-        return@runOnUiThread
-      }
+      if (!apk.exists()) return@runOnUiThread
       ApkInstaller.installApk(
-        this, // Activity context
+        this,
         InstallationResultHandler.createEditorActivitySender(this),
         apk,
-        installationSessionCallback() // Assuming this method exists in BaseEditorActivity or similar
+        installationSessionCallback()
       )
     }
   }
 
   private fun updateBuildVariants(buildVariants: Map<String, BuildVariantInfo>) {
-    // avoid using the 'runOnUiThread' method defined in the activity
     com.itsaky.androidide.tasks.runOnUiThread {
       buildVariantsViewModel.buildVariants = buildVariants
       buildVariantsViewModel.resetUpdatedSelections()
@@ -656,7 +559,6 @@ abstract class ProjectHandlerActivity : BaseEditorActivity() {
   protected open fun createFindInProjectDialog(): AlertDialog? {
     val manager = ProjectManagerImpl.getInstance()
     if (manager.getWorkspace() == null) {
-      log.warn("No root project model found. Is the project initialized?")
       flashError(getString(string.msg_project_not_initialized))
       return null
     }
@@ -681,10 +583,7 @@ abstract class ProjectHandlerActivity : BaseEditorActivity() {
     for (i in moduleDirs.indices) {
       val module = moduleDirs[i]
       val src = File(module, "src")
-
-      if (!module.exists() || !module.isDirectory || !src.exists() || !src.isDirectory) {
-        continue
-      }
+      if (!module.exists() || !module.isDirectory || !src.exists() || !src.isDirectory) continue
 
       val check = CheckBox(this)
       check.text = module.name
@@ -710,24 +609,15 @@ abstract class ProjectHandlerActivity : BaseEditorActivity() {
       val searchDirs = mutableListOf<File>()
       for (i in 0 until binding.modulesContainer.childCount) {
         val check = binding.modulesContainer.getChildAt(i) as CheckBox
-        if (check.isChecked) {
-          searchDirs.add(srcDirs[i])
-        }
+        if (check.isChecked) searchDirs.add(srcDirs[i])
       }
 
       val extensions = binding.filter.editText!!.text.toString().trim()
       val extensionList = mutableListOf<String>()
       if (extensions.isNotEmpty()) {
         if (extensions.contains("|")) {
-          for (str in
-          extensions
-            .split(Pattern.quote("|").toRegex())
-            .dropLastWhile { it.isEmpty() }
-            .toTypedArray()) {
-            if (str.trim().isEmpty()) {
-              continue
-            }
-            extensionList.add(str)
+          for (str in extensions.split(Pattern.quote("|").toRegex()).dropLastWhile { it.isEmpty() }) {
+            if (str.trim().isNotEmpty()) extensionList.add(str)
           }
         } else {
           extensionList.add(extensions)
@@ -738,11 +628,9 @@ abstract class ProjectHandlerActivity : BaseEditorActivity() {
         flashError(string.msg_select_search_modules)
       } else {
         dialog.dismiss()
-
         getProgressSheet(string.msg_searching_project)?.apply {
           show(supportFragmentManager, "search_in_project_progress")
         }
-
         RecursiveFileSearcher.searchRecursiveAsync(text, extensionList, searchDirs) { results ->
           handleSearchResults(results)
         }
@@ -756,43 +644,22 @@ abstract class ProjectHandlerActivity : BaseEditorActivity() {
 
   private fun initialSetup() {
     val manager = ProjectManagerImpl.getInstance()
-    GeneralPreferences.lastOpenedProject = manager.projectDirPath
+    GeneralPreferences.lastOpenedProject = GeneralPreferences.NO_OPENED_PROJECT
     try {
-      val workspace = manager.getWorkspace()
-      if (workspace == null) {
-        log.warn("GradleProject not initialized. Skipping initial setup...")
-        return
-      }
-
+      val workspace = manager.getWorkspace() ?: return
       var projectName = workspace.getRootProject().name
-      if (projectName.isEmpty()) {
-        projectName = manager.projectDir.name
-      }
-
+      if (projectName.isEmpty()) projectName = manager.projectDir.name
       supportActionBar!!.subtitle = projectName
-    } catch (th: Throwable) {
-      // ignored
-    }
+    } catch (_: Throwable) {}
   }
 
   private fun closeProject(manualFinish: Boolean) {
     if (manualFinish) {
-      // if the user is manually closing the project,
-      // save the opened files cache
-      // this is needed because in this case, the opened files cache will be empty
-      // when onPause will be called.
       saveOpenedFiles()
-
-      // reset the lastOpenedProject if the user explicitly chose to close the project
       GeneralPreferences.lastOpenedProject = GeneralPreferences.NO_OPENED_PROJECT
     }
-
-    // Make sure we close files
-    // This will make sure that file contents are not erased.
     doCloseAll {
-      if (manualFinish) {
-        finish()
-      }
+      if (manualFinish) finish()
     }
   }
 
@@ -817,14 +684,11 @@ abstract class ProjectHandlerActivity : BaseEditorActivity() {
 
   open fun getProgressSheet(msg: Int): ProgressSheet? {
     doDismissSearchProgress()
-
-    mSearchingProgress =
-      ProgressSheet().also {
-        it.isCancelable = false
-        it.setMessage(getString(msg))
-        it.setSubMessageEnabled(false)
-      }
-
+    mSearchingProgress = ProgressSheet().also {
+      it.isCancelable = false
+      it.setMessage(getString(msg))
+      it.setSubMessageEnabled(false)
+    }
     return mSearchingProgress
   }
 }

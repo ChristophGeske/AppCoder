@@ -1,17 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!--
-  Layout idea:
-  Top    : TabLayout (Setup | Log | Result). Tap a tab to switch, tap the active tab to jump to its top.
-  Middle : ONE scroller per tab. Text areas use the whole screen and scroll like a normal page.
-  Bottom : sticky action bar (progress, status, Generate / Continue / Modify). It slides away while
-           you scroll down to read, slides back when you scroll up / reach the end, and a small
-           "Show actions" handle brings it back with one tap.
-  Right  : small jump rail (top / end) for long text.
--->
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
-    android:layout_height="match_parent">
+    android:layout_height="match_parent"
+    android:background="@color/appcoder_surface">
 
     <LinearLayout
         android:layout_width="match_parent"
@@ -20,16 +12,19 @@
 
         <com.google.android.material.tabs.TabLayout
             android:id="@+id/section_tabs"
-            style="@style/Widget.MaterialComponents.TabLayout"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:background="@color/appcoder_surface_container"
             app:tabGravity="fill"
-            app:tabMode="fixed">
+            app:tabIndicatorColor="@color/appcoder_primary"
+            app:tabMode="fixed"
+            app:tabSelectedTextColor="@color/appcoder_primary"
+            app:tabTextColor="@color/appcoder_on_surface_variant">
 
             <com.google.android.material.tabs.TabItem
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="Setup" />
+                android:text="Build" />
 
             <com.google.android.material.tabs.TabItem
                 android:layout_width="wrap_content"
@@ -47,7 +42,7 @@
             android:layout_height="0dp"
             android:layout_weight="1">
 
-            <!-- ============ TAB 1: SETUP ============ -->
+            <!-- ============ TAB 1: BUILD (4 FOCUSED PHASES) ============ -->
             <androidx.core.widget.NestedScrollView
                 android:id="@+id/setup_scroll"
                 android:layout_width="match_parent"
@@ -62,188 +57,667 @@
                     android:orientation="vertical"
                     android:padding="16dp">
 
-                    <TextView
+                    <!-- Compact Phase Header (Visible in Phases 1-3: Back + 1-Tap Model Picker) -->
+                    <LinearLayout
+                        android:id="@+id/phase_header_bar"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginBottom="8dp"
-                        android:text="Enter a new app name or select an existing one to modify."
-                        android:textAppearance="?attr/textAppearanceCaption" />
+                        android:layout_marginBottom="12dp"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal"
+                        android:visibility="gone">
 
-                    <com.google.android.material.textfield.TextInputLayout
-                        android:id="@+id/app_name_layout"
-                        style="@style/Widget.MaterialComponents.TextInputLayout.OutlinedBox.ExposedDropdownMenu"
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btn_phase_back"
+                            style="@style/Widget.AppCoder.Button.Text"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:minWidth="0dp"
+                            android:paddingStart="4dp"
+                            android:paddingEnd="8dp"
+                            android:text="← Project"
+                            android:textSize="13sp" />
+
+                        <TextView
+                            android:id="@+id/tv_phase_title"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:ellipsize="end"
+                            android:maxLines="1"
+                            android:text="Describe App"
+                            android:textColor="@color/appcoder_on_surface"
+                            android:textSize="15sp"
+                            android:textStyle="bold" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btn_phase_model_picker"
+                            style="@style/Widget.AppCoder.Button.Secondary"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:minHeight="40dp"
+                            android:paddingStart="12dp"
+                            android:paddingEnd="12dp"
+                            android:text="Claude ▾"
+                            android:textSize="12sp" />
+                    </LinearLayout>
+
+                    <!-- Dismissible Info Banner -->
+                    <com.google.android.material.card.MaterialCardView
+                        android:id="@+id/card_instruction_banner"
+                        style="@style/Widget.AppCoder.Card"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginBottom="8dp"
-                        android:hint="App Name (Default Example App: Tetris Game Black_White)">
+                        android:layout_marginBottom="12dp"
+                        android:visibility="gone"
+                        app:cardBackgroundColor="@color/appcoder_primary_container"
+                        app:strokeColor="@color/appcoder_primary">
 
-                        <AutoCompleteTextView
-                            android:id="@+id/app_name_autocomplete"
+                        <LinearLayout
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:completionThreshold="1"
-                            android:imeOptions="actionNext"
-                            android:inputType="textCapWords" />
-                    </com.google.android.material.textfield.TextInputLayout>
+                            android:orientation="vertical"
+                            android:padding="12dp">
 
+                            <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:gravity="center_vertical"
+                                android:orientation="horizontal">
+
+                                <TextView
+                                    android:id="@+id/tv_instruction_banner_title"
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_weight="1"
+                                    android:text="Next Step"
+                                    android:textColor="@color/appcoder_on_primary_container"
+                                    android:textSize="13sp"
+                                    android:textStyle="bold" />
+
+                                <com.google.android.material.button.MaterialButton
+                                    android:id="@+id/btn_dismiss_instruction_banner"
+                                    style="@style/Widget.AppCoder.Button.Text"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:minWidth="0dp"
+                                    android:minHeight="32dp"
+                                    android:text="OK ✕"
+                                    android:textColor="@color/appcoder_on_primary_container"
+                                    android:textSize="12sp" />
+                            </LinearLayout>
+
+                            <TextView
+                                android:id="@+id/tv_instruction_banner_body"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="4dp"
+                                android:textColor="@color/appcoder_on_primary_container"
+                                android:textSize="12sp" />
+                        </LinearLayout>
+                    </com.google.android.material.card.MaterialCardView>
+
+                    <!-- ===================================================== -->
+                    <!-- PHASE 0: PROJECT HUB (App, Version, Active AI, Settings) -->
+                    <!-- ===================================================== -->
                     <LinearLayout
-                        android:id="@+id/app_version_layout"
+                        android:id="@+id/phase_project_hub"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginBottom="8dp"
+                        android:orientation="vertical">
+
+                        <!-- Hub Header: Compact Model Picker + Settings (Settings lives ONLY here) -->
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginBottom="12dp"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
+
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/btn_hub_model_picker"
+                                style="@style/Widget.AppCoder.Button.Secondary"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:text="AI: Claude ▾"
+                                android:textAlignment="textStart"
+                                android:textSize="13sp" />
+
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/btn_open_advanced_settings"
+                                style="@style/Widget.AppCoder.Button.Secondary"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="8dp"
+                                android:minWidth="0dp"
+                                android:paddingStart="14dp"
+                                android:paddingEnd="14dp"
+                                android:text="⚙ Settings"
+                                android:textSize="13sp" />
+                        </LinearLayout>
+
+                        <com.google.android.material.card.MaterialCardView
+                            android:id="@+id/card_app_details"
+                            style="@style/Widget.AppCoder.Card"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginBottom="12dp">
+
+                            <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:orientation="vertical"
+                                android:padding="16dp">
+
+                                <LinearLayout
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginBottom="8dp"
+                                    android:gravity="center_vertical"
+                                    android:orientation="horizontal">
+
+                                    <TextView
+                                        android:layout_width="0dp"
+                                        android:layout_height="wrap_content"
+                                        android:layout_weight="1"
+                                        android:text="Project"
+                                        android:textColor="@color/appcoder_on_surface"
+                                        android:textSize="16sp"
+                                        android:textStyle="bold" />
+
+                                    <com.google.android.material.button.MaterialButton
+                                        android:id="@+id/btn_new_app"
+                                        style="@style/Widget.AppCoder.Button.Text"
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:text="+ New App"
+                                        android:textSize="13sp" />
+                                </LinearLayout>
+
+                                <com.google.android.material.textfield.TextInputLayout
+                                    android:id="@+id/app_name_layout"
+                                    style="@style/Widget.MaterialComponents.TextInputLayout.OutlinedBox.ExposedDropdownMenu"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginBottom="12dp"
+                                    android:hint="App Name (New or Existing)">
+
+                                    <AutoCompleteTextView
+                                        android:id="@+id/app_name_autocomplete"
+                                        android:layout_width="match_parent"
+                                        android:layout_height="wrap_content"
+                                        android:completionThreshold="1"
+                                        android:imeOptions="actionDone"
+                                        android:inputType="textCapWords"
+                                        android:textColor="@color/appcoder_on_surface" />
+                                </com.google.android.material.textfield.TextInputLayout>
+
+                                <!-- Version Selector & Actions (Existing Projects Only) -->
+                                <LinearLayout
+                                    android:id="@+id/app_version_layout"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:orientation="vertical"
+                                    android:visibility="gone">
+
+                                    <TextView
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:text="Version"
+                                        android:textColor="@color/appcoder_on_surface_variant"
+                                        android:textSize="12sp" />
+
+                                    <Spinner
+                                        android:id="@+id/app_version_spinner"
+                                        android:layout_width="match_parent"
+                                        android:layout_height="wrap_content"
+                                        android:layout_marginTop="4dp"
+                                        android:minHeight="48dp" />
+
+                                    <LinearLayout
+                                        android:layout_width="match_parent"
+                                        android:layout_height="wrap_content"
+                                        android:layout_marginTop="8dp"
+                                        android:orientation="horizontal">
+
+                                        <com.google.android.material.button.MaterialButton
+                                            android:id="@+id/btn_start_modify_version"
+                                            style="@style/Widget.AppCoder.Button.Secondary"
+                                            android:layout_width="0dp"
+                                            android:layout_height="wrap_content"
+                                            android:layout_weight="1"
+                                            android:text="✨ Modify"
+                                            android:textSize="13sp" />
+
+                                        <com.google.android.material.button.MaterialButton
+                                            android:id="@+id/btn_share_version_apk"
+                                            style="@style/Widget.AppCoder.Button.Secondary"
+                                            android:layout_width="0dp"
+                                            android:layout_height="wrap_content"
+                                            android:layout_marginStart="8dp"
+                                            android:layout_weight="1"
+                                            android:text="📤 Share APK"
+                                            android:textSize="13sp"
+                                            android:visibility="gone" />
+                                    </LinearLayout>
+
+                                    <com.google.android.material.button.MaterialButton
+                                        android:id="@+id/build_and_run_existing_button"
+                                        style="@style/Widget.AppCoder.Button.Secondary"
+                                        android:layout_width="match_parent"
+                                        android:layout_height="wrap_content"
+                                        android:layout_marginTop="8dp"
+                                        android:text="▶ Build &amp; Run Version"
+                                        android:textColor="@color/appcoder_success"
+                                        android:visibility="gone" />
+                                </LinearLayout>
+
+                                <!-- Shown only if an active error exists for this version -->
+                                <com.google.android.material.button.MaterialButton
+                                    android:id="@+id/btn_hub_open_error"
+                                    style="@style/Widget.AppCoder.Button.Text"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_gravity="end"
+                                    android:layout_marginTop="8dp"
+                                    android:text="Error Box →"
+                                    android:textColor="@color/appcoder_error"
+                                    android:textSize="12sp"
+                                    android:visibility="gone" />
+
+                                <TextView
+                                    android:id="@+id/request_counter_text"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="8dp"
+                                    android:text="API Requests Today: 0"
+                                    android:textColor="@color/appcoder_on_surface_variant"
+                                    android:textSize="12sp"
+                                    android:visibility="gone" />
+                            </LinearLayout>
+                        </com.google.android.material.card.MaterialCardView>
+                    </LinearLayout>
+
+                    <!-- ===================================================== -->
+                    <!-- PHASE 1: DESCRIBE APP / MODIFICATIONS                 -->
+                    <!-- ===================================================== -->
+                    <LinearLayout
+                        android:id="@+id/phase_describe"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
                         android:orientation="vertical"
                         android:visibility="gone">
 
-                        <TextView
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:labelFor="@+id/app_version_spinner"
-                            android:text="Select Version to Work From:"
-                            style="?android:attr/textAppearanceSmall" />
-
-                        <Spinner
-                            android:id="@+id/app_version_spinner"
+                        <LinearLayout
+                            android:id="@+id/modification_draft_banner"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:layout_marginTop="4dp"
-                            android:background="@drawable/abc_spinner_textfield_background_material"
-                            android:minHeight="48dp"
-                            android:paddingStart="8dp"
-                            android:paddingEnd="8dp" />
+                            android:layout_marginBottom="10dp"
+                            android:background="@color/appcoder_primary_container"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal"
+                            android:paddingStart="12dp"
+                            android:paddingTop="8dp"
+                            android:paddingEnd="8dp"
+                            android:paddingBottom="8dp"
+                            android:visibility="gone">
+
+                            <TextView
+                                android:id="@+id/tv_modification_draft_title"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:text="Modifying from _v1 — describe new changes below"
+                                android:textColor="@color/appcoder_on_primary_container"
+                                android:textSize="12sp"
+                                android:textStyle="bold" />
+
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/btn_cancel_modify_draft"
+                                style="@style/Widget.AppCoder.Button.Text"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:minHeight="32dp"
+                                android:text="Cancel"
+                                android:textColor="@color/appcoder_on_primary_container"
+                                android:textSize="12sp" />
+                        </LinearLayout>
+
+                        <com.google.android.material.card.MaterialCardView
+                            style="@style/Widget.AppCoder.Card"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content">
+
+                            <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:orientation="vertical"
+                                android:padding="16dp">
+
+                                <com.google.android.material.textfield.TextInputLayout
+                                    android:id="@+id/app_description_layout"
+                                    style="@style/Widget.MaterialComponents.TextInputLayout.OutlinedBox"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:hint="Describe the app or changes"
+                                    app:expandedHintEnabled="false">
+
+                                    <com.google.android.material.textfield.TextInputEditText
+                                        android:id="@+id/app_description_input"
+                                        android:layout_width="match_parent"
+                                        android:layout_height="wrap_content"
+                                        android:gravity="top|start"
+                                        android:hint="Example: A clean Tetris game with swipe controls and high score tracking."
+                                        android:inputType="textMultiLine|textCapSentences"
+                                        android:maxLines="12"
+                                        android:minLines="6"
+                                        android:overScrollMode="always"
+                                        android:scrollbars="vertical"
+                                        android:textColor="@color/appcoder_on_surface" />
+                                </com.google.android.material.textfield.TextInputLayout>
+
+                                <LinearLayout
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="8dp"
+                                    android:gravity="end"
+                                    android:orientation="horizontal">
+
+                                    <com.google.android.material.button.MaterialButton
+                                        android:id="@+id/copy_description_button"
+                                        style="@style/Widget.AppCoder.Button.Text"
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:text="Copy"
+                                        android:textSize="13sp" />
+
+                                    <com.google.android.material.button.MaterialButton
+                                        android:id="@+id/btn_clear_description"
+                                        style="@style/Widget.AppCoder.Button.Text"
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:text="Clear"
+                                        android:textColor="@color/appcoder_on_surface_variant"
+                                        android:textSize="13sp" />
+                                </LinearLayout>
+
+                                <com.google.android.material.button.MaterialButton
+                                    android:id="@+id/btn_describe_to_paste"
+                                    style="@style/Widget.AppCoder.Button.Text"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:gravity="end|center_vertical"
+                                    android:text="Have copied code already? Continue to Paste →"
+                                    android:textSize="13sp" />
+                            </LinearLayout>
+                        </com.google.android.material.card.MaterialCardView>
                     </LinearLayout>
 
-                    <!-- No fixed height: starts at 6 lines, grows to 14, then scrolls itself. -->
-                    <com.google.android.material.textfield.TextInputLayout
-                        android:id="@+id/app_description_layout"
-                        style="@style/Widget.MaterialComponents.TextInputLayout.OutlinedBox"
+                    <!-- ===================================================== -->
+                    <!-- PHASE 2: PASTE AI CODE & MULTI-BATCH                  -->
+                    <!-- ===================================================== -->
+                    <LinearLayout
+                        android:id="@+id/phase_paste"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginBottom="16dp"
-                        android:hint="Description (Default: A simple black and white Tetris...)">
-
-                        <com.google.android.material.textfield.TextInputEditText
-                            android:id="@+id/app_description_input"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:gravity="top|start"
-                            android:inputType="textMultiLine|textCapSentences"
-                            android:maxLines="14"
-                            android:minLines="6"
-                            android:scrollbars="vertical" />
-                    </com.google.android.material.textfield.TextInputLayout>
-
-                    <TextView
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginBottom="4dp"
-                        android:text="AI PROVIDER &amp; MODEL"
-                        android:textAppearance="?attr/textAppearanceOverline" />
-
-                    <Spinner
-                        android:id="@+id/provider_spinner"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginBottom="8dp"
-                        android:background="@drawable/abc_spinner_textfield_background_material"
-                        android:minHeight="48dp"
-                        android:paddingStart="8dp"
-                        android:paddingEnd="8dp" />
-
-                    <com.google.android.material.textfield.TextInputLayout
-                        android:id="@+id/api_key_layout"
-                        style="@style/Widget.MaterialComponents.TextInputLayout.OutlinedBox"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginBottom="8dp"
-                        android:hint="Gemini API Key"
-                        app:endIconMode="password_toggle">
-
-                        <com.google.android.material.textfield.TextInputEditText
-                            android:id="@+id/api_key_input"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:imeOptions="actionNext"
-                            android:inputType="textPassword" />
-                    </com.google.android.material.textfield.TextInputLayout>
-
-                    <TextView
-                        android:id="@+id/model_label"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:labelFor="@+id/model_spinner"
-                        android:text="Gemini Model"
-                        style="?android:attr/textAppearanceSmall" />
-
-                    <Spinner
-                        android:id="@+id/model_spinner"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="4dp"
-                        android:layout_marginBottom="4dp"
-                        android:background="@drawable/abc_spinner_textfield_background_material"
-                        android:minHeight="48dp"
-                        android:paddingStart="8dp"
-                        android:paddingEnd="8dp" />
-
-                    <CheckBox
-                        android:id="@+id/free_models_only_checkbox"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:checked="true"
-                        android:text="Only show Free Models (Gemini Flash)" />
-
-                    <com.google.android.material.textfield.TextInputLayout
-                        android:id="@+id/custom_model_input_layout"
-                        style="@style/Widget.MaterialComponents.TextInputLayout.OutlinedBox"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="4dp"
-                        android:layout_marginBottom="8dp"
-                        android:hint="Custom Model ID"
+                        android:orientation="vertical"
                         android:visibility="gone">
 
-                        <com.google.android.material.textfield.TextInputEditText
-                            android:id="@+id/custom_model_input"
+                        <com.google.android.material.card.MaterialCardView
+                            android:id="@+id/browser_paste_card"
+                            style="@style/Widget.AppCoder.Card"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content">
+
+                            <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:orientation="vertical"
+                                android:padding="16dp">
+
+                                <TextView
+                                    android:id="@+id/tv_paste_step_title"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginBottom="8dp"
+                                    android:text="Paste AI Code or Error Fix"
+                                    android:textColor="@color/appcoder_on_surface"
+                                    android:textSize="15sp"
+                                    android:textStyle="bold" />
+
+                                <!-- Multi-Batch Controls (Hidden in One-Shot; only shown when HAS_MORE: true) -->
+                                <LinearLayout
+                                    android:id="@+id/batch_continuation_box"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginBottom="10dp"
+                                    android:background="@color/appcoder_secondary_container"
+                                    android:orientation="vertical"
+                                    android:padding="10dp"
+                                    android:visibility="gone">
+
+                                    <TextView
+                                        android:id="@+id/tv_batch_status"
+                                        android:layout_width="match_parent"
+                                        android:layout_height="wrap_content"
+                                        android:textColor="@color/appcoder_on_secondary_container"
+                                        android:textSize="12sp"
+                                        android:textStyle="bold" />
+
+                                    <LinearLayout
+                                        android:layout_width="match_parent"
+                                        android:layout_height="wrap_content"
+                                        android:layout_marginTop="6dp"
+                                        android:gravity="center_vertical"
+                                        android:orientation="horizontal">
+
+                                        <com.google.android.material.button.MaterialButton
+                                            android:id="@+id/btn_batch_prev"
+                                            style="@style/Widget.AppCoder.Button.Secondary"
+                                            android:layout_width="44dp"
+                                            android:layout_height="40dp"
+                                            android:insetTop="0dp"
+                                            android:insetBottom="0dp"
+                                            android:minWidth="0dp"
+                                            android:minHeight="0dp"
+                                            android:padding="0dp"
+                                            android:text="◀" />
+
+                                        <TextView
+                                            android:id="@+id/tv_selected_batch_label"
+                                            android:layout_width="0dp"
+                                            android:layout_height="wrap_content"
+                                            android:layout_weight="1"
+                                            android:gravity="center"
+                                            android:text="Waiting for Batch #2"
+                                            android:textColor="@color/appcoder_on_secondary_container"
+                                            android:textSize="13sp"
+                                            android:textStyle="bold" />
+
+                                        <com.google.android.material.button.MaterialButton
+                                            android:id="@+id/btn_batch_next"
+                                            style="@style/Widget.AppCoder.Button.Secondary"
+                                            android:layout_width="44dp"
+                                            android:layout_height="40dp"
+                                            android:insetTop="0dp"
+                                            android:insetBottom="0dp"
+                                            android:minWidth="0dp"
+                                            android:minHeight="0dp"
+                                            android:padding="0dp"
+                                            android:text="▶" />
+
+                                        <com.google.android.material.button.MaterialButton
+                                            android:id="@+id/btn_reset_batch"
+                                            style="@style/Widget.AppCoder.Button.Text"
+                                            android:layout_width="wrap_content"
+                                            android:layout_height="40dp"
+                                            android:layout_marginStart="4dp"
+                                            android:minWidth="0dp"
+                                            android:text="Options ▾"
+                                            android:textSize="12sp" />
+                                    </LinearLayout>
+
+                                    <com.google.android.material.button.MaterialButton
+                                        android:id="@+id/btn_copy_next_batch_prompt"
+                                        style="@style/Widget.AppCoder.Button.Secondary"
+                                        android:layout_width="match_parent"
+                                        android:layout_height="wrap_content"
+                                        android:layout_marginTop="6dp"
+                                        android:text="Copy Batch #2 Prompt"
+                                        android:textSize="12sp" />
+
+                                    <com.google.android.material.button.MaterialButton
+                                        android:id="@+id/btn_switch_model_batch"
+                                        style="@style/Widget.AppCoder.Button.Text"
+                                        android:layout_width="match_parent"
+                                        android:layout_height="wrap_content"
+                                        android:text="🔄 Switch Model / New Chat (Full Context)"
+                                        android:textSize="12sp" />
+                                </LinearLayout>
+
+                                <com.google.android.material.textfield.TextInputLayout
+                                    android:id="@+id/pasted_response_layout"
+                                    style="@style/Widget.MaterialComponents.TextInputLayout.OutlinedBox"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:hint="Paste ===APPCODER_START=== ... output here">
+
+                                    <com.google.android.material.textfield.TextInputEditText
+                                        android:id="@+id/et_pasted_response"
+                                        android:layout_width="match_parent"
+                                        android:layout_height="wrap_content"
+                                        android:fontFamily="monospace"
+                                        android:gravity="top|start"
+                                        android:inputType="textMultiLine|textNoSuggestions"
+                                        android:maxLines="10"
+                                        android:minLines="5"
+                                        android:overScrollMode="always"
+                                        android:scrollbars="vertical"
+                                        android:textColor="@color/appcoder_on_surface"
+                                        android:textSize="12sp" />
+                                </com.google.android.material.textfield.TextInputLayout>
+
+                                <!-- Only Paste & Clear here; primary Apply button lives exclusively in the Bottom Bar -->
+                                <LinearLayout
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="10dp"
+                                    android:orientation="horizontal">
+
+                                    <com.google.android.material.button.MaterialButton
+                                        android:id="@+id/btn_paste_response"
+                                        style="@style/Widget.AppCoder.Button.Secondary"
+                                        android:layout_width="0dp"
+                                        android:layout_height="wrap_content"
+                                        android:layout_weight="1"
+                                        android:text="Paste (Replace)" />
+
+                                    <com.google.android.material.button.MaterialButton
+                                        android:id="@+id/btn_clear_pasted_response"
+                                        style="@style/Widget.AppCoder.Button.Text"
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:layout_marginStart="8dp"
+                                        android:text="Clear"
+                                        android:textColor="@color/appcoder_on_surface_variant" />
+                                </LinearLayout>
+                            </LinearLayout>
+                        </com.google.android.material.card.MaterialCardView>
+                    </LinearLayout>
+
+                    <!-- ===================================================== -->
+                    <!-- PHASE 3: FIX BUILD / RUNTIME / FORMAT ERROR           -->
+                    <!-- ===================================================== -->
+                    <LinearLayout
+                        android:id="@+id/phase_fix_error"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
+                        android:visibility="gone">
+
+                        <com.google.android.material.card.MaterialCardView
+                            android:id="@+id/card_error_box"
+                            style="@style/Widget.AppCoder.Card"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:imeOptions="actionDone"
-                            android:inputType="textNoSuggestions" />
-                    </com.google.android.material.textfield.TextInputLayout>
+                            app:strokeColor="@color/appcoder_error">
 
-                    <CheckBox
-                        android:id="@+id/auto_downgrade_checkbox"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:checked="true"
-                        android:text="Ask to downgrade model if API is overloaded or quota reached" />
+                            <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:orientation="vertical"
+                                android:padding="16dp">
 
-                    <TextView
-                        android:id="@+id/request_counter_text"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="4dp"
-                        android:layout_marginBottom="16dp"
-                        android:text="API Requests Today: 0 / 1500 (Free Tier Limit)"
-                        android:textAppearance="?attr/textAppearanceCaption"
-                        android:textColor="?android:attr/textColorSecondary"
-                        android:textStyle="bold" />
+                                <TextView
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginBottom="8dp"
+                                    android:text="Build / Runtime Error"
+                                    android:textColor="@color/appcoder_error"
+                                    android:textSize="15sp"
+                                    android:textStyle="bold" />
 
-                    <TextView
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginBottom="4dp"
-                        android:text="AUTOMATION"
-                        android:textAppearance="?attr/textAppearanceOverline" />
+                                <com.google.android.material.textfield.TextInputLayout
+                                    android:id="@+id/error_output_layout"
+                                    style="@style/Widget.MaterialComponents.TextInputLayout.OutlinedBox"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:hint="Active error log (editable &amp; copyable)">
 
-                    <CheckBox
-                        android:id="@+id/auto_fix_checkbox"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:text="Enable Fully Automated Build + Error Fixing (3 attempts)" />
+                                    <com.google.android.material.textfield.TextInputEditText
+                                        android:id="@+id/et_error_output"
+                                        android:layout_width="match_parent"
+                                        android:layout_height="wrap_content"
+                                        android:fontFamily="monospace"
+                                        android:gravity="top|start"
+                                        android:inputType="textMultiLine|textNoSuggestions"
+                                        android:maxLines="10"
+                                        android:minLines="5"
+                                        android:overScrollMode="always"
+                                        android:scrollbars="vertical"
+                                        android:textColor="@color/appcoder_on_surface"
+                                        android:textSize="12sp" />
+                                </com.google.android.material.textfield.TextInputLayout>
+
+                                <LinearLayout
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="10dp"
+                                    android:orientation="horizontal">
+
+                                    <com.google.android.material.button.MaterialButton
+                                        android:id="@+id/btn_copy_error"
+                                        style="@style/Widget.AppCoder.Button.Secondary"
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:text="Copy Error" />
+
+                                    <com.google.android.material.button.MaterialButton
+                                        android:id="@+id/btn_clear_error"
+                                        style="@style/Widget.AppCoder.Button.Text"
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:layout_marginStart="6dp"
+                                        android:text="Clear"
+                                        android:textColor="@color/appcoder_on_surface_variant" />
+
+                                    <com.google.android.material.button.MaterialButton
+                                        android:id="@+id/btn_error_to_paste"
+                                        style="@style/Widget.AppCoder.Button.Text"
+                                        android:layout_width="0dp"
+                                        android:layout_height="wrap_content"
+                                        android:layout_weight="1"
+                                        android:gravity="end|center_vertical"
+                                        android:text="Paste Fix →" />
+                                </LinearLayout>
+                            </LinearLayout>
+                        </com.google.android.material.card.MaterialCardView>
+                    </LinearLayout>
                 </LinearLayout>
             </androidx.core.widget.NestedScrollView>
 
-            <!-- ============ TAB 2: LOG (read-only, selectable, one scroller) ============ -->
+            <!-- ============ TAB 2: LOG ============ -->
             <androidx.core.widget.NestedScrollView
                 android:id="@+id/log_scroll"
                 android:layout_width="match_parent"
@@ -252,19 +726,36 @@
                 android:fillViewport="true"
                 android:visibility="gone">
 
-                <TextView
-                    android:id="@+id/log_output"
+                <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:fontFamily="monospace"
-                    android:hint="No log yet. Press the generate button to start."
-                    android:padding="16dp"
-                    android:textAppearance="?attr/textAppearanceBody2"
-                    android:textIsSelectable="true"
-                    android:textSize="13sp" />
+                    android:orientation="vertical"
+                    android:padding="12dp">
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/copy_log_button"
+                        style="@style/Widget.AppCoder.Button.Secondary"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_gravity="end"
+                        android:minHeight="40dp"
+                        android:text="Copy Full Log"
+                        android:textSize="12sp" />
+
+                    <TextView
+                        android:id="@+id/log_output"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:fontFamily="monospace"
+                        android:hint="No log yet."
+                        android:paddingTop="8dp"
+                        android:textColor="@color/appcoder_on_surface"
+                        android:textIsSelectable="true"
+                        android:textSize="12sp" />
+                </LinearLayout>
             </androidx.core.widget.NestedScrollView>
 
-            <!-- ============ TAB 3: RESULT (AI conclusion) ============ -->
+            <!-- ============ TAB 3: RESULT ============ -->
             <androidx.core.widget.NestedScrollView
                 android:id="@+id/result_scroll"
                 android:layout_width="match_parent"
@@ -273,19 +764,70 @@
                 android:fillViewport="true"
                 android:visibility="gone">
 
-                <TextView
-                    android:id="@+id/ai_conclusion_output"
+                <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:hint="No AI conclusion yet."
-                    android:padding="16dp"
-                    android:textAppearance="?attr/textAppearanceBody1"
-                    android:textIsSelectable="true" />
+                    android:orientation="vertical"
+                    android:padding="16dp">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="end"
+                        android:orientation="horizontal">
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/copy_result_button"
+                            style="@style/Widget.AppCoder.Button.Secondary"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:minHeight="40dp"
+                            android:text="Copy Result"
+                            android:textSize="12sp" />
+                    </LinearLayout>
+
+                    <TextView
+                        android:id="@+id/ai_conclusion_output"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:hint="No AI conclusion yet."
+                        android:paddingTop="12dp"
+                        android:textColor="@color/appcoder_on_surface"
+                        android:textIsSelectable="true"
+                        android:textSize="14sp" />
+
+                    <LinearLayout
+                        android:id="@+id/action_buttons_layout"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="16dp"
+                        android:orientation="horizontal"
+                        android:visibility="gone">
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/continue_button"
+                            style="@style/Widget.AppCoder.Button.Primary"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_marginEnd="6dp"
+                            android:layout_weight="1"
+                            android:text="▶ Open &amp; Build" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/modify_further_button"
+                            style="@style/Widget.AppCoder.Button.Secondary"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="6dp"
+                            android:layout_weight="1"
+                            android:text="Modify Further" />
+                    </LinearLayout>
+                </LinearLayout>
             </androidx.core.widget.NestedScrollView>
         </FrameLayout>
     </LinearLayout>
 
-    <!-- Jump rail: only the buttons that make sense are shown (set from code). -->
+    <!-- Scroll jump rail -->
     <LinearLayout
         android:id="@+id/scroll_rail"
         android:layout_width="wrap_content"
@@ -294,9 +836,9 @@
         android:layout_marginEnd="8dp"
         android:orientation="vertical">
 
-        <Button
+        <com.google.android.material.button.MaterialButton
             android:id="@+id/rail_top_button"
-            style="@style/Widget.MaterialComponents.Button.UnelevatedButton"
+            style="@style/Widget.AppCoder.Button.Secondary"
             android:layout_width="44dp"
             android:layout_height="44dp"
             android:alpha="0.85"
@@ -309,9 +851,9 @@
             android:text="▲"
             android:visibility="gone" />
 
-        <Button
+        <com.google.android.material.button.MaterialButton
             android:id="@+id/rail_end_button"
-            style="@style/Widget.MaterialComponents.Button.UnelevatedButton"
+            style="@style/Widget.AppCoder.Button.Secondary"
             android:layout_width="44dp"
             android:layout_height="44dp"
             android:layout_marginTop="8dp"
@@ -326,19 +868,19 @@
             android:visibility="gone" />
     </LinearLayout>
 
-    <!-- Sticky action bar (overlays the bottom of the content; content gets matching bottom padding). -->
+    <!-- Single-Action Sticky Bottom Bar (Compact: Progress + 1 Status Line + 1 Primary Button) -->
     <LinearLayout
         android:id="@+id/bottom_bar"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_gravity="bottom"
-        android:background="?attr/colorSurface"
+        android:background="@color/appcoder_surface_container"
         android:elevation="8dp"
         android:orientation="vertical"
         android:paddingStart="16dp"
         android:paddingTop="8dp"
         android:paddingEnd="16dp"
-        android:paddingBottom="8dp">
+        android:paddingBottom="10dp">
 
         <ProgressBar
             android:id="@+id/loading_indicator"
@@ -352,58 +894,32 @@
             android:id="@+id/status_text"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginBottom="4dp"
+            android:layout_marginBottom="6dp"
             android:ellipsize="end"
-            android:maxLines="2"
+            android:maxLines="1"
             android:text="Ready"
-            android:textAppearance="?attr/textAppearanceBody2" />
+            android:textColor="@color/appcoder_on_surface_variant"
+            android:textSize="12sp" />
 
-        <LinearLayout
-            android:id="@+id/action_buttons_layout"
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btn_primary_action"
+            style="@style/Widget.AppCoder.Button.Primary"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginBottom="4dp"
-            android:orientation="horizontal"
-            android:visibility="gone">
-
-            <Button
-                android:id="@+id/continue_button"
-                style="@style/Widget.MaterialComponents.Button.OutlinedButton"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_marginEnd="4dp"
-                android:layout_weight="1"
-                android:text="@string/action_continue_to_build" />
-
-            <Button
-                android:id="@+id/modify_further_button"
-                style="@style/Widget.MaterialComponents.Button.TextButton"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="4dp"
-                android:layout_weight="1"
-                android:text="Modify Further (Dismiss)" />
-        </LinearLayout>
-
-        <Button
-            android:id="@+id/generate_app_button"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="@string/button_generate_app_with_ai" />
+            android:text="Next: Describe App →" />
     </LinearLayout>
 
-    <!-- Shown only while the bar is slid away. One tap brings it back. -->
-    <Button
+    <com.google.android.material.button.MaterialButton
         android:id="@+id/bottom_bar_handle"
-        style="@style/Widget.MaterialComponents.Button.UnelevatedButton"
+        style="@style/Widget.AppCoder.Button.Secondary"
         android:layout_width="wrap_content"
-        android:layout_height="36dp"
+        android:layout_height="38dp"
         android:layout_gravity="bottom|center_horizontal"
         android:layout_marginBottom="8dp"
-        android:alpha="0.9"
+        android:alpha="0.95"
         android:insetTop="0dp"
         android:insetBottom="0dp"
         android:minHeight="0dp"
-        android:text="Show actions ▲"
+        android:text="Show action ▲"
         android:visibility="gone" />
 </FrameLayout>

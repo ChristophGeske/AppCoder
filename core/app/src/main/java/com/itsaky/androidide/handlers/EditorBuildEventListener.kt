@@ -98,10 +98,16 @@ class EditorBuildEventListener : GradleBuildService.EventListener {
 
     val wasAssemblyTask = tasks?.any { it?.contains("assemble", ignoreCase = true) == true } ?: false
 
-    // *** FIX 1: The snapshot logic is now here, independent of auto-fix mode. ***
     if (wasAssemblyTask) {
+      if (currentActivity.isExportingShareableApk) {
+        Log.i(TAG, "Clean shareable APK build succeeded. Opening share dialog.")
+        currentActivity.handleShareableApkBuildSuccess(tasks)
+        return
+      }
+
       Log.i(TAG, "Full assembly build successful. Creating versioned snapshot.")
       Toast.makeText(currentActivity, "Build Succeeded! Saving snapshot...", Toast.LENGTH_SHORT).show()
+      var createdVersionKey: String? = null
       try {
         val projectManager = ProjectManagerImpl.getInstance()
         val currentProjectDir = projectManager.projectDir
@@ -109,7 +115,6 @@ class EditorBuildEventListener : GradleBuildService.EventListener {
         val projectsBaseDir = currentProjectDir.parentFile
 
         if (projectsBaseDir != null) {
-          // Create a dummy bridge because the handler needs it, but we don't need UI updates here.
           val dummyBridge = object : ViewModelFileEditorBridge {
             override var currentProjectDirBridge: File? = null
             override val isModifyingExistingProjectBridge: Boolean = false
@@ -129,16 +134,23 @@ class EditorBuildEventListener : GradleBuildService.EventListener {
             bridge = dummyBridge
           )
 
-          // This now runs on every successful final build.
-          opsHandler.createVersionedCopy(currentProjectDir, baseProjectName)
+          val createdVersionDir = opsHandler.createVersionedCopy(currentProjectDir, baseProjectName)
+          if (createdVersionDir != null) {
+            val versionNum = createdVersionDir.name.substringAfterLast("_v", "")
+            if (versionNum.isNotBlank()) {
+              createdVersionKey = "_v$versionNum"
+              com.itsaky.androidide.dialogs.ai.AppCoderSettingsStore(currentActivity)
+                .promoteDraftToVerifiedVersion(baseProjectName, createdVersionKey!!)
+            }
+          }
         }
       } catch (e: Exception) {
         Log.e(TAG, "Failed to create versioned snapshot. This will not block app installation.", e)
         Toast.makeText(currentActivity, "Warning: Could not save project snapshot.", Toast.LENGTH_SHORT).show()
       }
+      currentActivity.showPostBuildShareOffer(createdVersionKey)
     }
 
-    // *** FIX 2: Auto-fix logic is now correctly gated and separate. ***
     if (currentActivity.isAutoFixModeActivePublic) {
       Log.i(DEBUG_TAG, "onBuildSuccessful - Auto-fix is active. Calling handleAutoFixBuildSuccess.")
       currentActivity.handleAutoFixBuildSuccess(tasks)

@@ -2,6 +2,7 @@
 package com.itsaky.androidide.dialogs
 
 import android.util.Log
+import com.itsaky.androidide.dialogs.ai.BatchSizePreset
 import com.itsaky.androidide.services.AiForegroundService
 import org.json.JSONArray
 import org.json.JSONException
@@ -9,8 +10,8 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileReader
 import java.io.IOException
+import java.net.SocketTimeoutException
 
-// ---- Local JSON helper extensions (avoid unresolved references) ----
 private fun JSONObject.unwrapDataIfPresent(): JSONObject = this.optJSONObject("data") ?: this
 private fun JSONObject.optJSONArrayByKeys(vararg keys: String): JSONArray? {
     for (k in keys) {
@@ -36,7 +37,9 @@ private fun JSONArray.forEachObject(action: (JSONObject) -> Unit) {
 class GeminiWorkflowCoordinator(
     private val geminiHelper: GeminiHelper,
     private val directLogAppender: (String) -> Unit,
-    private val bridge: ViewModelFileEditorBridge
+    private val bridge: ViewModelFileEditorBridge,
+    private val batchPresetProvider: () -> BatchSizePreset = { BatchSizePreset.MEDIUM },
+    private val onBatchPresetSteppedDown: ((BatchSizePreset) -> Unit)? = null
 ) {
     companion object {
         private const val TAG = "AiWorkflow_Merged"
@@ -45,49 +48,69 @@ class GeminiWorkflowCoordinator(
 
         private const val MAX_FALLBACK_RETRIES = 2
         private const val MAX_NEED_MORE_ROUNDS = 6
+        private const val MAX_API_BATCHES = 10
 
-        // Code-dump logging helpers
-        private const val CODE_TAG = "AI_PIPELINE_CODE"
-        private const val MAX_UI_SNIPPET = 8000
+        private const val SYSTEM_PROMPT_SUMMARY =
+            "You are an expert Android developer. Respond with a single JSON object matching the schema. Use surgical 'patches' (search/replace blocks) when modifying existing files, and 'fileContent' for new files. Split large outputs cleanly across batches using hasMore and remainingFiles."
     }
 
-    private fun logLarge(tag: String, header: String, body: String, footer: String = "") {
-        if (header.isNotEmpty()) Log.v(tag, header)
-        val chunk = 3000
-        var i = 0
-        val len = body.length
-        while (i < len) {
-            val end = kotlin.math.min(i + chunk, len)
-            Log.v(tag, body.substring(i, end))
-            i = end
-        }
-        if (footer.isNotEmpty()) Log.v(tag, footer)
-    }
-
-    private fun logPromptToUi(title: String, text: String) {
-        val head = ">>> $title (chars=${text.length})\n"
-        val body = text.take(MAX_UI_SNIPPET)
-        val tail = if (text.length > MAX_UI_SNIPPET) "\n... [truncated in UI log]\n" else "\n"
-        directLogAppender(head + body + tail)
+    private fun logSectionToUi(sectionTag: String, body: String) {
+        directLogAppender("\n=== [$sectionTag] (chars=${body.length}) ===\n$body\n=== [END $sectionTag] ===\n\n")
     }
 
     private val conversation = GeminiConversation()
-
     private var allProjectFiles = listOf<String>()
     private val selectedFilesForModification = mutableListOf<String>()
-    private var lastAppNameForFallback: String = ""
-    private var lastAppDescriptionForFallback: String = ""
 
-    // flags
     private var autoBuildAfterApply = false
     private var autoRunAfterBuild = false
     private var hasTriggeredAutoBuild = false
     private var encounteredError = false
     private var anyChangesApplied = false
 
+    @Volatile
+    private var isCancelled = false
+
+    private var activeBatchPreset: BatchSizePreset = BatchSizePreset.MEDIUM
+    private var activeAppName: String = ""
+    private var activeAppDescription: String = ""
+    private val appliedFilesThisRun = linkedSetOf<String>()
+    private val accumulatedConclusions = mutableListOf<String>()
+
     private fun logViaBridge(message: String) = bridge.appendToLogBridge(message)
 
-    // Entry point
+    private fun stepDownBatchPreset(current: BatchSizePreset): BatchSizePreset? = when (current) {
+        BatchSizePreset.ONE_SHOT -> BatchSizePreset.LARGE
+        BatchSizePreset.LARGE -> BatchSizePreset.MEDIUM
+        BatchSizePreset.MEDIUM -> BatchSizePreset.SMALL
+        BatchSizePreset.SMALL -> null
+    }
+
+    private fun isTimeoutError(message: String, e: Exception?): Boolean {
+        val m = message.lowercase()
+        return e is SocketTimeoutException ||
+                m.contains("timeout") ||
+                m.contains("timed out") ||
+                m.contains("http 408") ||
+                m.contains("http 504")
+    }
+
+    private fun batchRulesText(preset: BatchSizePreset): String = if (preset.isOneShot) {
+        """
+        Batching Rule (One-Shot):
+        - Try to output ALL required files in this single response and set "hasMore": false, "remainingFiles": [].
+        - If the project is too large to fit cleanly, set "hasMore": true and list the remaining relative paths in "remainingFiles" — NEVER truncate a file mid-way.
+        """.trimIndent()
+    } else {
+        """
+        Batching Rule (${preset.shortLabel} Soft Budget):
+        - Aim for max ${preset.maxFiles} complete files or ~${preset.maxLines} total lines of code (${preset.tokenHint}) in this response.
+        - NEVER truncate a file mid-way! Every file you include MUST be 100% complete, even if a single large file exceeds ~${preset.maxLines} lines.
+        - If more files remain to finish the app cleanly (including keeping MainActivity.kt and XML IDs in sync), set "hasMore": true and list the remaining file paths in "remainingFiles".
+        - Set "hasMore": false and "remainingFiles": [] ONLY when all required files for a compilable app are complete.
+        """.trimIndent()
+    }
+
     fun startModificationFlow(
         appName: String,
         appDescription: String,
@@ -95,12 +118,19 @@ class GeminiWorkflowCoordinator(
         autoBuild: Boolean = false,
         autoRun: Boolean = false
     ) {
-        val provider = if (geminiHelper.currentModelIdentifier.startsWith("gpt-", ignoreCase = true)) "OpenAI" else "Gemini"
-        Log.i("AI_PIPELINE", "startModificationFlow: app='$appName', model='${geminiHelper.currentModelIdentifier}', provider=$provider, autoBuild=$autoBuild, autoRun=$autoRun, projectDir='${projectDir.absolutePath}'")
-        logViaBridge("AI Workflow ($provider): Starting for project '$appName'\n")
+        val provider = geminiHelper.currentProvider
+        activeBatchPreset = batchPresetProvider()
+        activeAppName = appName
+        activeAppDescription = appDescription
+        isCancelled = false
+
+        logViaBridge("AI Workflow ($provider - ${geminiHelper.currentModelIdentifier} | Batch: ${activeBatchPreset.shortLabel}): Starting for project '$appName'\n")
+        logSectionToUi("SYSTEM PROMPT", SYSTEM_PROMPT_SUMMARY)
 
         conversation.clear()
         selectedFilesForModification.clear()
+        appliedFilesThisRun.clear()
+        accumulatedConclusions.clear()
         bridge.currentProjectDirBridge = projectDir
         bridge.displayAiConclusionBridge(null)
 
@@ -110,55 +140,49 @@ class GeminiWorkflowCoordinator(
         encounteredError = false
         anyChangesApplied = false
 
-        lastAppNameForFallback = appName
-        lastAppDescriptionForFallback = appDescription
-
         AiForegroundService.start(bridge.getContextBridge(), "Analyzing project for $appName")
 
         allProjectFiles = ProjectFileUtils.scanProjectFiles(projectDir)
-        Log.d("AI_PIPELINE", "Project scan completed: files=${allProjectFiles.size} -> ${allProjectFiles.take(50)}")
 
         if (allProjectFiles.isEmpty()) {
             logViaBridge("Project is empty. Asking AI to generate initial files.\n")
             bridge.updateStateBridge(AiWorkflowState.CREATING_PROJECT_TEMPLATE)
             generateInitialFilesFromDescription(appName, appDescription, attempt = 0)
         } else {
-            logViaBridge("Project has ${allProjectFiles.size} files. Sending directly to AI for modification...\n")
+            logViaBridge("Project has ${allProjectFiles.size} files. Starting API workflow (Batch Size: ${activeBatchPreset.shortLabel})...\n")
             selectedFilesForModification.clear()
             selectedFilesForModification.addAll(allProjectFiles)
-            loadSelectedFilesAndRunSingleShotFlow(appName, appDescription)
+            loadSelectedFilesAndRunBatchedFlow(appName, appDescription)
         }
     }
 
-    private fun loadSelectedFilesAndRunSingleShotFlow(appName: String, appDescription: String) {
+    private fun loadSelectedFilesAndRunBatchedFlow(appName: String, appDescription: String) {
         val projectDir = bridge.currentProjectDirBridge ?: run {
-            handleError("Project directory is null before single-shot generation.", null)
+            handleError("Project directory is null before generation.", null)
             return
         }
         bridge.updateStateBridge(AiWorkflowState.GENERATING_CODE)
-        Log.d("AI_PIPELINE", "loadSelectedFilesAndRunSingleShotFlow: selected=${selectedFilesForModification.size}")
         val fileContentsMap = mutableMapOf<String, String>()
 
         for (filePath in selectedFilesForModification) {
             val f = File(projectDir, filePath)
             if (!f.exists() || !f.isFile) {
-                fileContentsMap[filePath] = "// File: $filePath (This file is new or was not found. Please provide its complete content.)"
+                fileContentsMap[filePath] = "// File: $filePath (New file)"
             } else {
                 try {
                     fileContentsMap[filePath] = FileReader(f).use { it.readText() }
                 } catch (e: IOException) {
-                    fileContentsMap[filePath] = "// File: $filePath (Error reading existing content. Please regenerate based on its intended role.)"
+                    fileContentsMap[filePath] = "// File: $filePath (Error reading existing content)"
                 }
             }
         }
 
         if (fileContentsMap.isEmpty()) {
-            logViaBridge("No valid files were loaded. Attempting to generate from description...\n")
             generateInitialFilesFromDescription(appName, appDescription, 0)
             return
         }
 
-        runSingleShotPlanAndWriteFlow(appName, appDescription, fileContentsMap)
+        runBatchedPlanAndWriteFlow(appName, appDescription, fileContentsMap)
     }
 
     private fun makeFilesContentBlock(filesMap: Map<String, String>): String {
@@ -171,14 +195,34 @@ class GeminiWorkflowCoordinator(
         return sb.toString()
     }
 
-    private fun parseFileModificationsWithRequestMore(jsonText: String): Pair<FileModifications?, List<String>?> {
+    private fun parseFileModificationsWithMeta(jsonText: String): Pair<FileModifications?, List<String>?> {
         return try {
             val root = JSONObject(jsonText).unwrapDataIfPresent()
-            val filesMap = mutableMapOf<String, String>()
+            val filesMap = linkedMapOf<String, String>()
+            val patchesMap = linkedMapOf<String, List<AiCodePatch>>()
+
             root.optJSONArrayByKeys("filesToWrite", "files_to_write")?.forEachObject { obj ->
                 val path = obj.optStringByKeys("filePath", "file_path") ?: ""
-                val content = obj.optStringByKeys("fileContent", "file_content") ?: ""
-                if (path.isNotBlank()) filesMap[path] = content
+                val content = obj.optString("fileContent", obj.optString("file_content", ""))
+                val patchesArr = obj.optJSONArray("patches")
+
+                val parsedPatches = mutableListOf<AiCodePatch>()
+                patchesArr?.forEachObject { pObj ->
+                    val search = pObj.optString("search", "")
+                    val replace = pObj.optString("replace", "")
+                    if (search.isNotBlank()) {
+                        parsedPatches.add(AiCodePatch(search, replace))
+                    }
+                }
+
+                if (path.isNotBlank()) {
+                    if (parsedPatches.isNotEmpty()) {
+                        patchesMap[path] = parsedPatches
+                    }
+                    if (content.isNotBlank() || parsedPatches.isEmpty()) {
+                        filesMap[path] = content
+                    }
+                }
             }
 
             val filesToDelete = mutableListOf<String>()
@@ -190,72 +234,181 @@ class GeminiWorkflowCoordinator(
             }
 
             val requestMore = mutableListOf<String>()
-            root.optJSONArrayByKeys("requestMoreFiles", "request_more_files", "request_more_files_paths")?.let { arr ->
+            root.optJSONArrayByKeys("requestMoreFiles", "request_more_files")?.let { arr ->
                 for (i in 0 until arr.length()) {
                     val s = arr.optString(i)
                     if (!s.isNullOrBlank()) requestMore.add(s)
                 }
             }
 
+            val remainingFiles = mutableListOf<String>()
+            root.optJSONArrayByKeys("remainingFiles", "remaining_files")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val s = arr.optString(i)?.trim()
+                    if (!s.isNullOrBlank()) remainingFiles.add(s)
+                }
+            }
+
+            val hasMore = root.optBoolean("hasMore", false) ||
+                    root.optBoolean("has_more", false) ||
+                    remainingFiles.isNotEmpty()
+
             val conclusionText = root.optStringByKeys("conclusion", "summary")?.trim()
-            val fm = FileModifications(filesToWrite = filesMap, filesToDelete = filesToDelete, conclusion = conclusionText)
+            val fm = FileModifications(
+                filesToWrite = filesMap,
+                filesToPatch = patchesMap,
+                filesToDelete = filesToDelete,
+                requestMoreFiles = requestMore,
+                conclusion = conclusionText,
+                hasMore = hasMore,
+                remainingFiles = remainingFiles
+            )
             fm to if (requestMore.isNotEmpty()) requestMore else null
         } catch (e: JSONException) {
-            Log.e(TAG, "Error parsing FileModifications JSON: '$jsonText'. Error: ${e.message}", e)
+            Log.e(TAG, "Error parsing FileModifications JSON: ${e.message}", e)
             null to null
         }
     }
 
-    private fun runSingleShotPlanAndWriteFlow(
+    private fun runBatchedPlanAndWriteFlow(
         appName: String,
         appDescription: String,
         initialFiles: Map<String, String>
     ) {
         val currentFilesMap = initialFiles.toMutableMap()
         var needMoreRounds = 0
+        var emptyRetries = 0
+        var parseRetries = 0
+        var currentBatchNumber = 1
 
-        fun executeAllInOneStep() {
+        fun buildBatch1Prompt(): String {
             val filesBlock = makeFilesContentBlock(currentFilesMap)
-            val prompt = """
+            return """
             You are updating the Android app "$appName".
             Goal: "$appDescription"
+
+            ${batchRulesText(activeBatchPreset)}
 
             Here are the files you can currently see (full content):
             $filesBlock
 
-            Task: Analyze the goal and provide the necessary code modifications. 
-            You MUST respond with a single JSON object matching the required schema:
+            Task: Analyze the goal and provide the necessary code modifications for Batch #1.
+            You MUST respond with a single JSON object matching this exact structure:
             {
-              "filesToWrite": [ { "filePath": "...", "fileContent": "..." } ],
-              "filesToDelete": [ "..." ],
-              "requestMoreFiles": [ "..." ],
-              "conclusion": "..."
+              "filesToWrite": [
+                {
+                  "filePath": "app/src/main/...",
+                  "fileContent": "",
+                  "patches": [
+                    {
+                      "search": "exact unique multi-line code snippet from the existing file (include 2-3 surrounding lines for uniqueness)",
+                      "replace": "the new replacement code snippet"
+                    }
+                  ]
+                }
+              ],
+              "filesToDelete": [],
+              "requestMoreFiles": [],
+              "hasMore": false,
+              "remainingFiles": [],
+              "conclusion": "2-4 sentences explaining what this batch changed."
             }
 
-            Important Rules:
-1. Put ALL your modified or new files in "filesToWrite".
-
-            2. If you absolutely need to see the content of other existing files first, list their paths in "requestMoreFiles".
-            3. Do NOT include prose outside the JSON.
-            4. In "conclusion" write a short plain-text summary for the user (3-6 sentences): what you
-               changed, in which files, and anything worth testing. Do not leave it empty when you
-               changed files. Use an empty string only while you are still requesting more files.
+            Important Rules for Code Replacement:
+            1. For EXISTING files where only part of the file changes: use "patches" with an exact, unique "search" block from the file and a "replace" block, and set "fileContent": "".
+               - To INSERT new code without deleting existing code, include 2-3 surrounding lines in "search", and repeat them with your new code in "replace".
+            2. For BRAND NEW files (or full rewrites of small files): put the complete code in "fileContent" and set "patches": [].
+            3. Always ensure MainActivity.kt, layouts, and ViewBinding IDs stay in sync across your batches (do not leave template toolbar/fab references behind).
+            4. Do NOT include prose outside the JSON.
             """.trimIndent()
+        }
 
-            conversation.addUserMessage(prompt)
-            logPromptToUi("Generation Prompt", prompt) // <-- ADDED LOGGING HERE
-            logViaBridge("Sending files to AI for processing (Round ${needMoreRounds + 1})...\n")
+        fun buildContinuationPrompt(batchNum: Int, remainingFiles: List<String>, retryHint: String? = null): String {
+            return buildString {
+                if (retryHint != null) {
+                    appendLine(retryHint)
+                    appendLine()
+                } else {
+                    appendLine("Batch #${batchNum - 1} was applied successfully.")
+                }
+                if (appliedFilesThisRun.isNotEmpty()) {
+                    appendLine("Files already written/updated in this run: ${appliedFilesThisRun.joinToString(", ")}")
+                }
+                if (remainingFiles.isNotEmpty()) {
+                    appendLine("Remaining files to cover next: ${remainingFiles.joinToString(", ")}")
+                }
+                appendLine()
+                appendLine(batchRulesText(activeBatchPreset))
+                appendLine()
+                appendLine("Provide Batch #$batchNum now in the exact same JSON schema. Set \"hasMore\": false and \"remainingFiles\": [] once the entire app is complete and ready to compile.")
+            }.trim()
+        }
+
+        fun executeBatchRequest(promptToSend: String, remainingForCurrentBatch: List<String>) {
+            if (isCancelled) return
+
+            AiForegroundService.start(
+                bridge.getContextBridge(),
+                "Generating Batch #$currentBatchNumber (${activeBatchPreset.shortLabel}) for $appName"
+            )
+            conversation.addUserMessage(promptToSend)
+            logSectionToUi("USER PROMPT / CONTENT SENT (Batch #$currentBatchNumber)", promptToSend)
+            logViaBridge("Sending Batch #$currentBatchNumber to ${geminiHelper.currentModelIdentifier} (Preset: ${activeBatchPreset.shortLabel})...\n")
 
             geminiHelper.sendApiRequest(
                 contents = conversation.getContentsForApi(),
                 callback = { response: JSONObject ->
+                    if (isCancelled) return@sendApiRequest
                     try {
                         val responseText = geminiHelper.extractTextFromApiResponse(response)
+                        logSectionToUi("CONTENT RECEIVED / LLM RESULT (Batch #$currentBatchNumber)", responseText)
+
+                        val (mods, requestedMore) = parseFileModificationsWithMeta(responseText)
+
+                        // Handle truncated or broken JSON by stepping down batch size automatically
+                        if (mods == null) {
+                            val smaller = stepDownBatchPreset(activeBatchPreset)
+                            if (smaller != null) {
+                                val prev = activeBatchPreset
+                                activeBatchPreset = smaller
+                                onBatchPresetSteppedDown?.invoke(smaller)
+                                logViaBridge("⚠️ Batch #$currentBatchNumber returned invalid/truncated JSON at '${prev.shortLabel}'. Stepping down to '${smaller.shortLabel}' and retrying...\n")
+                                if (currentBatchNumber == 1) {
+                                    conversation.clear()
+                                    executeBatchRequest(buildBatch1Prompt(), emptyList())
+                                } else {
+                                    executeBatchRequest(
+                                        buildContinuationPrompt(
+                                            currentBatchNumber,
+                                            remainingForCurrentBatch,
+                                            retryHint = "Your previous JSON response was cut off or invalid. Send a SMALLER Batch #$currentBatchNumber matching the new budget below."
+                                        ),
+                                        remainingForCurrentBatch
+                                    )
+                                }
+                                return@sendApiRequest
+                            } else if (parseRetries < 1) {
+                                parseRetries++
+                                logViaBridge("⚠️ Invalid JSON at Small batch size. Retrying Batch #$currentBatchNumber once...\n")
+                                executeBatchRequest(
+                                    buildContinuationPrompt(
+                                        currentBatchNumber,
+                                        remainingForCurrentBatch,
+                                        retryHint = "Your previous output was not valid JSON. Resend Batch #$currentBatchNumber as a compact, valid JSON object (1-2 complete files max)."
+                                    ),
+                                    remainingForCurrentBatch
+                                )
+                                return@sendApiRequest
+                            } else {
+                                handleError("AI returned invalid/truncated JSON on Batch #$currentBatchNumber even at Small batch size.", null)
+                                return@sendApiRequest
+                            }
+                        }
+
                         conversation.addModelMessage(responseText)
+                        parseRetries = 0
 
-                        val (mods, requestedMore) = parseFileModificationsWithRequestMore(responseText)
-                        val fm = mods ?: FileModifications(emptyMap(), emptyList(), null)
-
+                        // Model asked to read additional existing files first
                         if (!requestedMore.isNullOrEmpty() && needMoreRounds < MAX_NEED_MORE_ROUNDS) {
                             val proj = bridge.currentProjectDirBridge
                             if (proj != null) {
@@ -272,36 +425,99 @@ class GeminiWorkflowCoordinator(
                                         added++
                                     }
                                 }
-                                needMoreRounds++
-                                logViaBridge("Loaded $added additional requested files. Re-prompting AI...\n")
-                                executeAllInOneStep()
-                                return@sendApiRequest
+                                if (added > 0) {
+                                    needMoreRounds++
+                                    logViaBridge("Loaded $added additional requested file(s). Re-prompting AI...\n")
+                                    if (currentBatchNumber == 1) {
+                                        conversation.clear()
+                                        executeBatchRequest(buildBatch1Prompt(), remainingForCurrentBatch)
+                                    } else {
+                                        val extraBlock = makeFilesContentBlock(
+                                            requestedMore.associateWith { currentFilesMap[it].orEmpty() }
+                                        )
+                                        executeBatchRequest(
+                                            "Here are the additional files you requested:\n$extraBlock\nNow provide Batch #$currentBatchNumber in the required JSON schema.",
+                                            remainingForCurrentBatch
+                                        )
+                                    }
+                                    return@sendApiRequest
+                                }
                             }
                         }
 
-                        // Clean structured logging for UI
-                        if (fm.filesToWrite.isNotEmpty()) {
-                            logViaBridge("🤖 AI generated/modified ${fm.filesToWrite.size} file(s):\n" +
-                                    fm.filesToWrite.keys.joinToString("\n") { "  📄 $it" } + "\n\n")
-                        }
-                        if (fm.filesToDelete.isNotEmpty()) {
-                            logViaBridge("🗑️ AI deleted ${fm.filesToDelete.size} file(s):\n" +
-                                    fm.filesToDelete.joinToString("\n") { "  ❌ $it" } + "\n\n")
+                        // Guard against empty response on Batch 1
+                        val hasFileOps = mods.filesToWrite.isNotEmpty() || mods.filesToPatch.isNotEmpty() || mods.filesToDelete.isNotEmpty()
+                        if (!hasFileOps && currentBatchNumber == 1 && emptyRetries < MAX_FALLBACK_RETRIES) {
+                            emptyRetries++
+                            logViaBridge("⚠️ AI returned no code changes on attempt $emptyRetries. Retrying...\n")
+                            executeBatchRequest(
+                                "You returned empty filesToWrite/patches. You MUST implement \"$appDescription\" by providing code in \"fileContent\" or \"patches\".",
+                                remainingForCurrentBatch
+                            )
+                            return@sendApiRequest
                         }
 
-                        applyCodeChangesAndOrGetSummary(fm)
-
+                        // Apply this batch's files, then either chain next batch or finish & build
+                        applyBatchChanges(mods, currentBatchNumber) { shouldContinue ->
+                            if (isCancelled) return@applyBatchChanges
+                            if (shouldContinue && currentBatchNumber < MAX_API_BATCHES) {
+                                val nextBatch = currentBatchNumber + 1
+                                currentBatchNumber = nextBatch
+                                val remList = mods.remainingFiles
+                                logViaBridge(
+                                    "📦 Batch #${nextBatch - 1} applied. Automatically requesting Batch #$nextBatch" +
+                                            (if (remList.isNotEmpty()) " (Remaining: ${remList.joinToString(", ")})" else "") +
+                                            "...\n"
+                                )
+                                executeBatchRequest(
+                                    buildContinuationPrompt(nextBatch, remList),
+                                    remList
+                                )
+                            } else {
+                                if (shouldContinue && currentBatchNumber >= MAX_API_BATCHES) {
+                                    logViaBridge("⚠️ Reached max automatic batch limit ($MAX_API_BATCHES). Proceeding to build with applied files.\n")
+                                }
+                                finishAndMaybeBuild(buildFinalSummary(mods))
+                            }
+                        }
                     } catch (e: Exception) {
-                        handleError("Error during generation step: ${e.message}", e)
+                        handleError("Error during Batch #$currentBatchNumber: ${e.message}", e)
                     }
                 },
                 responseSchemaJson = geminiHelper.getFileModificationsSchema(),
                 responseMimeTypeOverride = "application/json",
-                modelIdentifierOverride = null
+                modelIdentifierOverride = null,
+                onErrorOverride = { errMsg, ex ->
+                    if (isCancelled) return@sendApiRequest
+                    if (isTimeoutError(errMsg, ex)) {
+                        val smaller = stepDownBatchPreset(activeBatchPreset)
+                        if (smaller != null) {
+                            val prev = activeBatchPreset
+                            activeBatchPreset = smaller
+                            onBatchPresetSteppedDown?.invoke(smaller)
+                            logViaBridge("⏱️ API timeout on Batch #$currentBatchNumber with '${prev.shortLabel}'. Automatically stepping down Batch Size to '${smaller.shortLabel}' and retrying...\n")
+                            if (currentBatchNumber == 1) {
+                                conversation.clear()
+                                executeBatchRequest(buildBatch1Prompt(), emptyList())
+                            } else {
+                                executeBatchRequest(
+                                    buildContinuationPrompt(
+                                        currentBatchNumber,
+                                        remainingForCurrentBatch,
+                                        retryHint = "The previous request timed out because the output was too large. Send a SMALLER Batch #$currentBatchNumber now."
+                                    ),
+                                    remainingForCurrentBatch
+                                )
+                            }
+                            return@sendApiRequest
+                        }
+                    }
+                    handleError(errMsg, ex)
+                }
             )
         }
 
-        executeAllInOneStep()
+        executeBatchRequest(buildBatch1Prompt(), emptyList())
     }
 
     private fun generateInitialFilesFromDescription(appName: String, appDescription: String, attempt: Int) {
@@ -316,48 +532,42 @@ class GeminiWorkflowCoordinator(
       You are creating/updating an Android application named "$appName".
       Goal: "$appDescription"
 
-      The project may be minimal or empty. Here is the current file list (if any):
+      Current file list:
       $existingListText
 
-      Produce the essential set of files to implement the goal. Update existing files when appropriate and create missing ones.
       Respond ONLY as JSON with key "filesToWrite": an array of objects, each having:
-- "filePath": relative path under project root (e.g., "app/src/main/AndroidManifest.xml")
-
-- "fileContent": the full content of that file
-
-
-      Constraints:
-- Return at least 1 file.
-
-- Use Kotlin if source code is required.
-
-- Do not include prose.
-
+      - "filePath": relative path under project root
+      - "fileContent": the full content of that file
     """.trimIndent()
 
         conversation.addUserMessage(prompt)
-        logPromptToUi("Initial-generation prompt", prompt) // <-- ADDED LOGGING HERE
+        logSectionToUi("USER PROMPT / CONTENT SENT", prompt)
 
         geminiHelper.sendApiRequest(
             contents = conversation.getContentsForApi(),
             callback = { response: JSONObject ->
+                if (isCancelled) return@sendApiRequest
                 try {
                     val txt = geminiHelper.extractTextFromApiResponse(response)
+                    logSectionToUi("CONTENT RECEIVED / LLM RESULT", txt)
                     conversation.addModelMessage(txt)
 
                     val filesMap = geminiHelper.parseMinimalFilesResponse(txt)
                     if (!filesMap.isNullOrEmpty()) {
-                        logViaBridge("🤖 AI proposed ${filesMap.size} initial file(s):\n" +
-                                filesMap.keys.joinToString("\n") { "  📄 $it" } + "\n\n")
-
-                        applyCodeChangesAndOrGetSummary(FileModifications(filesMap, emptyList(), null))
-                    } else {
-                        if (attempt < MAX_FALLBACK_RETRIES) {
-                            logViaBridge("⚠️ AI returned no files for initial generation. Retrying...\n")
-                            generateInitialFilesFromDescription(appName, appDescription, attempt + 1)
-                        } else {
-                            handleError("AI did not produce any files to write after retries.", null)
+                        val fm = FileModifications(
+                            filesToWrite = filesMap,
+                            filesToPatch = emptyMap(),
+                            filesToDelete = emptyList(),
+                            conclusion = null
+                        )
+                        applyBatchChanges(fm, batchNumber = 1) {
+                            finishAndMaybeBuild(buildFinalSummary(fm))
                         }
+                    } else if (attempt < MAX_FALLBACK_RETRIES) {
+                        logViaBridge("⚠️ AI returned no files for initial generation. Retrying...\n")
+                        generateInitialFilesFromDescription(appName, appDescription, attempt + 1)
+                    } else {
+                        handleError("AI did not produce any files to write after retries.", null)
                     }
                 } catch (e: Exception) {
                     handleError("Error during initial file generation: ${e.message}", e)
@@ -369,60 +579,79 @@ class GeminiWorkflowCoordinator(
         )
     }
 
-    private fun applyCodeChangesAndOrGetSummary(modifications: FileModifications) {
+    private fun applyBatchChanges(
+        modifications: FileModifications,
+        batchNumber: Int,
+        onApplied: (shouldContinueMoreBatches: Boolean) -> Unit
+    ) {
         val projectDir = bridge.currentProjectDirBridge ?: run {
             handleError("Project directory is null before applying changes.", null)
             return
         }
 
         val filteredFilesToDelete = modifications.filesToDelete.filterNot { filePath -> File(filePath).name in PROTECTED_FILES }
+        val hasOps = modifications.filesToWrite.isNotEmpty() || modifications.filesToPatch.isNotEmpty() || filteredFilesToDelete.isNotEmpty()
 
-        if (modifications.filesToWrite.isNotEmpty() || filteredFilesToDelete.isNotEmpty()) {
-            logViaBridge("AI Workflow: Applying code changes and deletions...\n")
+        modifications.conclusion?.trim()?.takeIf { it.isNotBlank() }?.let { c ->
+            accumulatedConclusions.add("Batch #$batchNumber: $c")
+        }
+
+        if (hasOps) {
+            logViaBridge("AI Workflow: Applying Batch #$batchNumber changes...\n")
             ProjectFileUtils.processFileChangesAndDeletions(
-                projectDir, modifications.filesToWrite, filteredFilesToDelete, directLogAppender
+                projectDir = projectDir,
+                filesToWrite = modifications.filesToWrite,
+                filesToPatch = modifications.filesToPatch,
+                filesToDelete = filteredFilesToDelete,
+                logAppender = directLogAppender
             ) { writeSuccessCount, writeErrorCount, deleteSuccessCount, deleteErrorCount ->
                 bridge.runOnUiThreadBridge {
                     var summary = ""
                     var changesApplied = false
                     if (writeErrorCount > 0 || deleteErrorCount > 0) {
-                        summary += "⚠️ Some file operations failed. Writes (Success: $writeSuccessCount, Error: $writeErrorCount), Deletes (Success: $deleteSuccessCount, Error: $deleteErrorCount).\n"
+                        summary += "⚠️ Batch #$batchNumber: some file operations failed. Writes/Patches (OK: $writeSuccessCount, Err: $writeErrorCount), Deletes (OK: $deleteSuccessCount, Err: $deleteErrorCount).\n"
                     }
-                    if (writeSuccessCount > 0) { summary += "✅ Successfully applied $writeSuccessCount file content changes.\n"; changesApplied = true }
-                    if (deleteSuccessCount > 0) { summary += "✅ Successfully deleted $deleteSuccessCount files.\n"; changesApplied = true }
+                    if (writeSuccessCount > 0) {
+                        summary += "✅ Batch #$batchNumber: applied changes to $writeSuccessCount file(s).\n"
+                        changesApplied = true
+                    }
+                    if (deleteSuccessCount > 0) {
+                        summary += "✅ Batch #$batchNumber: deleted $deleteSuccessCount file(s).\n"
+                        changesApplied = true
+                    }
+                    appliedFilesThisRun.addAll(modifications.filesToWrite.keys)
+                    appliedFilesThisRun.addAll(modifications.filesToPatch.keys)
                     anyChangesApplied = anyChangesApplied || changesApplied
 
-                    // These changes are not a stored version until they build AND install.
                     if (changesApplied) AppVersionStore.markUnverified(projectDir)
-
                     if (summary.isNotBlank()) logViaBridge(summary)
 
-                    val warning = if (writeErrorCount > 0 || deleteErrorCount > 0) {
-                        "\n\n⚠️ Some file operations failed (see the Log tab)."
-                    } else ""
-                    finishAndMaybeBuild(conclusionFor(modifications) + warning)
+                    val morePending = modifications.hasMore || modifications.remainingFiles.isNotEmpty()
+                    onApplied(morePending)
                 }
             }
         } else {
-            logViaBridge("AI did not provide any file changes or deletions.\n")
-            finishAndMaybeBuild(conclusionFor(modifications))
+            logViaBridge("Batch #$batchNumber had no file changes.\n")
+            onApplied(false)
         }
     }
 
-    /** The AI's own conclusion if it gave one, otherwise a plain list of what was changed. */
-    private fun conclusionFor(mods: FileModifications): String {
-        val fromAi = mods.conclusion?.trim()
-        if (!fromAi.isNullOrBlank()) return fromAi
+    private fun buildFinalSummary(lastMods: FileModifications): String {
+        if (accumulatedConclusions.size > 1) {
+            return accumulatedConclusions.joinToString("\n\n")
+        }
+        val single = accumulatedConclusions.firstOrNull()?.removePrefix("Batch #1: ")
+        if (!single.isNullOrBlank()) return single
 
         val sb = StringBuilder()
-        if (mods.filesToWrite.isNotEmpty()) {
-            sb.append("Created or modified ${mods.filesToWrite.size} file(s):\n")
-            mods.filesToWrite.keys.forEach { sb.append("• ").append(it).append('\n') }
+        if (appliedFilesThisRun.isNotEmpty()) {
+            sb.append("Created or modified ${appliedFilesThisRun.size} file(s):\n")
+            appliedFilesThisRun.forEach { sb.append("• ").append(it).append('\n') }
         }
-        if (mods.filesToDelete.isNotEmpty()) {
+        if (lastMods.filesToDelete.isNotEmpty()) {
             if (sb.isNotEmpty()) sb.append('\n')
-            sb.append("Deleted ${mods.filesToDelete.size} file(s):\n")
-            mods.filesToDelete.forEach { sb.append("• ").append(it).append('\n') }
+            sb.append("Deleted ${lastMods.filesToDelete.size} file(s):\n")
+            lastMods.filesToDelete.forEach { sb.append("• ").append(it).append('\n') }
         }
         if (sb.isEmpty()) sb.append("The AI did not propose any changes.")
         return sb.toString().trim()
@@ -464,41 +693,68 @@ class GeminiWorkflowCoordinator(
         ```
         $cleanError
         ```
-        
-        Task: Fix these specific compiler errors based on the code you just generated.
-        You MUST respond with a single JSON object matching the required schema.
-        Put the corrected files in the "filesToWrite" array. Do not include prose outside the JSON.
+
+        ${batchRulesText(activeBatchPreset)}
+
+        Task: Fix these specific compiler errors.
+        You MUST respond with a single JSON object matching the required schema (using "patches" for surgical fixes or "fileContent" for full files).
         """.trimIndent()
 
-        conversation.addUserMessage(prompt)
-        logPromptToUi("Build-fix prompt", prompt) // <-- ADDED LOGGING HERE
+        var fixBatch = 1
 
-        geminiHelper.sendApiRequest(
-            contents = conversation.getContentsForApi(),
-            callback = { response: JSONObject ->
-                try {
-                    val responseText = geminiHelper.extractTextFromApiResponse(response)
-                    conversation.addModelMessage(responseText)
+        fun sendFixRequest(fixPrompt: String) {
+            if (isCancelled) return
+            conversation.addUserMessage(fixPrompt)
+            logSectionToUi("USER PROMPT / CONTENT SENT (Fix Batch #$fixBatch)", fixPrompt)
 
-                    val (mods, _) = parseFileModificationsWithRequestMore(responseText)
-                    val fm = mods ?: FileModifications(emptyMap(), emptyList(), null)
+            geminiHelper.sendApiRequest(
+                contents = conversation.getContentsForApi(),
+                callback = { response: JSONObject ->
+                    if (isCancelled) return@sendApiRequest
+                    try {
+                        val responseText = geminiHelper.extractTextFromApiResponse(response)
+                        logSectionToUi("CONTENT RECEIVED / LLM RESULT (Fix Batch #$fixBatch)", responseText)
+                        conversation.addModelMessage(responseText)
 
-                    if (fm.filesToWrite.isEmpty()) {
-                        finishAndMaybeBuild("AI analyzed the build error but did not suggest any file modifications.")
-                    } else {
-                        logViaBridge("🔧 AI applied bug fixes to ${fm.filesToWrite.size} file(s):\n" +
-                                fm.filesToWrite.keys.joinToString("\n") { "  📄 $it" } + "\n\n")
-
-                        applyCodeChangesAndOrGetSummary(fm)
+                        val (mods, _) = parseFileModificationsWithMeta(responseText)
+                        val fm = mods ?: FileModifications(
+                            filesToWrite = emptyMap(),
+                            filesToPatch = emptyMap(),
+                            filesToDelete = emptyList(),
+                            conclusion = null
+                        )
+                        if (fm.filesToWrite.isEmpty() && fm.filesToPatch.isEmpty()) {
+                            finishAndMaybeBuild("AI analyzed the build error but did not suggest any file modifications.")
+                        } else {
+                            applyBatchChanges(fm, fixBatch) { more ->
+                                if (more && fixBatch < MAX_API_BATCHES) {
+                                    fixBatch++
+                                    sendFixRequest("Fix Batch #${fixBatch - 1} applied. Send remaining fix files for Batch #$fixBatch and set hasMore=false when complete.")
+                                } else {
+                                    finishAndMaybeBuild(buildFinalSummary(fm))
+                                }
+                            }
+                        }
+                    } catch (e: JSONException) {
+                        handleError("Failed to parse fix attempt: ${e.message}", e)
                     }
-                } catch (e: JSONException) {
-                    handleError("Failed to parse fix attempt: ${e.message}", e)
-                }
-            },
-            modelIdentifierOverride = null,
-            responseSchemaJson = geminiHelper.getFileModificationsSchema(),
-            responseMimeTypeOverride = "application/json"
-        )
+                },
+                modelIdentifierOverride = null,
+                responseSchemaJson = geminiHelper.getFileModificationsSchema(),
+                responseMimeTypeOverride = "application/json"
+            )
+        }
+
+        sendFixRequest(prompt)
+    }
+
+    fun cancelWorkflow() {
+        isCancelled = true
+        encounteredError = true
+        geminiHelper.cancelCurrentRequest()
+        AiForegroundService.stop(bridge.getContextBridge())
+        logViaBridge("\n🛑 AI Generation stopped by user.\n")
+        bridge.updateStateBridge(AiWorkflowState.IDLE)
     }
 
     private fun handleError(message: String, e: Exception?) {

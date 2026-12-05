@@ -8,6 +8,11 @@ import androidx.lifecycle.LiveData
 import androidx.lifecycle.MutableLiveData
 import androidx.lifecycle.viewModelScope
 import com.itsaky.androidide.dialogs.GeminiHelper.Companion.DEFAULT_GEMINI_MODEL
+import com.itsaky.androidide.dialogs.ai.AppCoderSettingsStore
+import com.itsaky.androidide.dialogs.ai.BatchSizePreset
+import com.itsaky.androidide.dialogs.ai.BrowserAiBridge
+import com.itsaky.androidide.dialogs.ai.PersistedBatchState
+import com.itsaky.androidide.utils.Environment
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -15,13 +20,30 @@ import java.io.File
 
 class FileEditorViewModel(application: Application) : AndroidViewModel(application), ViewModelFileEditorBridge {
 
-    companion object {
-        private const val TAG = "FileEditorViewModel"
-        private const val PREFS_NAME = "GeminiPrefs_AppCoder_VM"
-        private const val KEY_API_KEY = "gemini_api_key_vm"
-        private const val KEY_GEMINI_MODEL = "gemini_selected_model_vm"
+    data class VersionOption(
+        val key: String,        // "_temp_failed", "_v3", "_v2", ...
+        val label: String,      // "⚠️ Failed Build (Temporary)", "_v3 (Latest working)", ...
+        val isTempFailed: Boolean = false
+    ) {
+        override fun toString(): String = label
     }
 
+    data class BrowserBatchState(
+        val appName: String,
+        val versionKey: String,
+        val completedBatches: Int,
+        val nextBatchNumber: Int,
+        val appliedFilesSoFar: List<String>,
+        val remainingFiles: List<String>,
+        val batchOutputs: List<String> = emptyList()
+    )
+
+    companion object {
+        private const val TAG = "FileEditorViewModel"
+        private const val PREFS_NAME = AppCoderSettingsStore.PREFS_NAME
+    }
+
+    val settingsStore = AppCoderSettingsStore(application)
     private val prefs = application.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     private val _workflowState = MutableLiveData(AiWorkflowState.IDLE)
@@ -55,46 +77,67 @@ class FileEditorViewModel(application: Application) : AndroidViewModel(applicati
     private val _existingProjectNames = MutableLiveData<List<String>>(emptyList())
     val existingProjectNames: LiveData<List<String>> = _existingProjectNames
 
-    private val _projectVersions = MutableLiveData<List<String>>()
-    val projectVersions: LiveData<List<String>> = _projectVersions
+    private val _projectVersions = MutableLiveData<List<VersionOption>>()
+    val projectVersions: LiveData<List<VersionOption>> = _projectVersions
 
     private val _versionsUiVisible = MutableLiveData(false)
     val versionsUiVisible: LiveData<Boolean> = _versionsUiVisible
 
-    private var _storedApiKey: String = prefs.getString(KEY_API_KEY, "") ?: ""
+    private val _browserBatchState = MutableLiveData<BrowserBatchState?>(null)
+    val browserBatchState: LiveData<BrowserBatchState?> = _browserBatchState
+
+    private var _storedProvider: String = settingsStore.selectedApiProvider
+    val storedProvider: String get() = _storedProvider
+
+    private var _storedApiKey: String = settingsStore.getApiKeyForProvider(_storedProvider)
     val storedApiKey: String get() = _storedApiKey
 
-    private var _storedModelId: String = prefs.getString(KEY_GEMINI_MODEL, DEFAULT_GEMINI_MODEL) ?: DEFAULT_GEMINI_MODEL
+    private var _storedModelId: String = settingsStore.getEffectiveApiModel(_storedProvider)
     val storedModelId: String get() = _storedModelId
 
-    // to track the counter
-    // to track the counter
-    // to track the counter per model
+    private var workflowJob: kotlinx.coroutines.Job? = null
+
     private val _dailyRequestCount = MutableLiveData<Pair<String, Int>>()
     val dailyRequestCount: LiveData<Pair<String, Int>> = _dailyRequestCount
 
-    // ADD THESE LINES FOR THE DOWNGRADE PROMPT:
     private val _downgradePromptEvent = MutableLiveData<DowngradeData?>()
     val downgradePromptEvent: LiveData<DowngradeData?> = _downgradePromptEvent
+
+    private var storedAppName: String? = null
 
     fun clearDowngradeEvent() {
         _downgradePromptEvent.value = null
     }
 
     fun setDowngradeEnabled(enabled: Boolean) {
+        settingsStore.autoDowngradeEnabled = enabled
         geminiHelper.allowDowngradePrompt = enabled
     }
-    // END OF ADDED LINES
+
+    private var _projectOperationsHandler: ProjectOperationsHandler? = null
 
     var projectsBaseDir: File? = null
         set(value) {
-            field = value
-            if (value != null) {
-                loadExistingProjectNames()
-            }
+            val resolved = value ?: Environment.PROJECTS_DIR
+            field = resolved
+            _projectOperationsHandler = ProjectOperationsHandler(
+                projectsBaseDir = resolved,
+                directLogAppender = { msg -> appendToLogBridge(msg) },
+                directErrorHandler = { message, e -> handleErrorBridge(message, e) },
+                bridge = this
+            )
+            loadExistingProjectNames()
         }
 
-    // Bridge implementation (ViewModel acts as the bridge)
+    private val projectOperationsHandler: ProjectOperationsHandler
+        get() {
+            if (_projectOperationsHandler == null) {
+                val resolved = projectsBaseDir ?: Environment.PROJECTS_DIR
+                projectsBaseDir = resolved
+            }
+            return _projectOperationsHandler!!
+        }
+
     override var currentProjectDirBridge: File?
         get() = _currentProjectDirVM.value
         set(value) { _currentProjectDirVM.postValue(value) }
@@ -112,6 +155,7 @@ class FileEditorViewModel(application: Application) : AndroidViewModel(applicati
 
     override fun displayAiConclusionBridge(conclusion: String?) {
         _aiConclusion.postValue(conclusion)
+        AiSessionLogStore.updateConclusion(conclusion)
     }
 
     override fun handleErrorBridge(message: String, e: Exception?) {
@@ -129,12 +173,12 @@ class FileEditorViewModel(application: Application) : AndroidViewModel(applicati
     override fun onTemplateProjectCreatedBridge(projectDir: File, appName: String, appDescription: String) {
         runOnMainThread {
             _currentProjectDirVM.value = projectDir
+            loadExistingProjectNames()
             appendToViewModelLog("✅ Base project template created (via bridge): ${projectDir.absolutePath}\n")
             if (currentApiKeyForWorkflow.isNotBlank()) {
-                val enhancedPrompt = buildGenerationPrompt(appName, appDescription)
                 geminiWorkflowCoordinator.startModificationFlow(
                     appName = appName,
-                    appDescription = enhancedPrompt,
+                    appDescription = appDescription,
                     projectDir = projectDir,
                     autoBuild = true,
                     autoRun = true
@@ -148,11 +192,8 @@ class FileEditorViewModel(application: Application) : AndroidViewModel(applicati
     override fun triggerBuildBridge(projectDir: File, runAfterBuild: Boolean) {
         runOnMainThread {
             try {
-                // NO snapshot here anymore. A version (_vN) is stored only after this build was
-                // installed successfully (AppVersionStore.onInstallSucceeded), so broken code is
-                // never stored as a version. We only remember which workbench is being built.
+                BrowserAiBridge.ensureAndroid14LogSenderPermissions(projectDir)
                 AppVersionStore.registerPendingBuild(projectDir)
-
                 com.itsaky.androidide.projects.IProjectManager.getInstance().openProject(projectDir)
 
                 val appCtx = getApplication<Application>().applicationContext
@@ -171,15 +212,6 @@ class FileEditorViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    private val projectOperationsHandler: ProjectOperationsHandler by lazy {
-        ProjectOperationsHandler(
-            projectsBaseDir = projectsBaseDir ?: getApplication<Application>().filesDir,
-            directLogAppender = { msg -> appendToLogBridge(msg) },
-            directErrorHandler = { message, e -> handleErrorBridge(message, e) },
-            bridge = this
-        )
-    }
-
     private val geminiHelper: GeminiHelper by lazy {
         GeminiHelper(
             apiKeyProvider = { _storedApiKey },
@@ -191,28 +223,39 @@ class FileEditorViewModel(application: Application) : AndroidViewModel(applicati
             onRequestFired = { modelName ->
                 incrementRequestCount(modelName)
             }
-        )
+        ).apply {
+            allowDowngradePrompt = settingsStore.autoDowngradeEnabled
+            retryLogger = { retryMsg ->
+                appendToViewModelLog(retryMsg)
+                _statusText.postValue(retryMsg.trim())
+            }
+        }
     }
 
-    // Final corrected initialization: Coordinator without serviceManager/fileScanner
     private val geminiWorkflowCoordinator: GeminiWorkflowCoordinator by lazy {
         GeminiWorkflowCoordinator(
             geminiHelper = geminiHelper,
             directLogAppender = { msg -> appendToLogBridge(msg) },
-            bridge = this
+            bridge = this,
+            batchPresetProvider = { settingsStore.batchSizePreset },
+            onBatchPresetSteppedDown = { newPreset ->
+                settingsStore.batchSizePreset = newPreset
+                appendToViewModelLog("📉 Batch Size automatically lowered to '${newPreset.shortLabel}' to avoid timeouts.\n")
+            }
         )
     }
 
     private var currentApiKeyForWorkflow: String = ""
 
     init {
+        ProjectFileUtils.isDevBuildEnabled = settingsStore.devBuildEnabled
         loadDailyRequestCount()
+        geminiHelper.setProvider(_storedProvider)
         geminiHelper.setModel(_storedModelId)
     }
 
     private fun loadDailyRequestCount(modelId: String = storedModelId) {
         val today = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.getDefault()).format(java.util.Date())
-        // Appending the date directly to the key prevents us from ever needing to "clear" preferences manually
         val count = prefs.getInt("req_${today}_$modelId", 0)
         _dailyRequestCount.postValue(Pair(modelId, count))
     }
@@ -228,38 +271,76 @@ class FileEditorViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    fun refreshExistingProjects() {
+        loadExistingProjectNames()
+    }
+
     private fun loadExistingProjectNames() {
+        val baseDir = projectsBaseDir ?: return
         viewModelScope.launch(Dispatchers.IO) {
-            val names = projectOperationsHandler.listExistingProjectNames()
+            val names = BaseDirProjectScanner.listNames(baseDir)
             _existingProjectNames.postValue(names)
         }
     }
 
+    private object BaseDirProjectScanner {
+        fun listNames(baseDir: File): List<String> {
+            return baseDir.listFiles { file -> file.isDirectory && !file.name.startsWith(".") }
+                ?.map { it.name.substringBeforeLast("_v") }
+                ?.filter { it.isNotBlank() }
+                ?.distinct()
+                ?.sorted()
+                ?: emptyList()
+        }
+    }
 
     fun onProjectNameSelected(appName: String) {
+        storedAppName = appName
         viewModelScope.launch(Dispatchers.IO) {
             val versions = projectOperationsHandler.findProjectVersions(appName)
+            val hasTempFailed = settingsStore.hasTempFailedVersion(appName)
             withContext(Dispatchers.Main) {
-                if (versions.isNotEmpty()) {
-                    val displayList = mutableListOf<String>()
-                    val latestVersion = versions.last()
-                    // "Latest" continues the working copy. Only if it has unverified changes made in
-                    // THIS session (IDE was just in the background) do they carry over; after a full
-                    // restart they are discarded and "Latest" means the last working version.
-                    val workbench = projectsBaseDir?.let { File(it, appName) }
-                    val hasLiveChanges = workbench != null &&
-                            AppVersionStore.workbenchState(workbench) == AppVersionStore.WorkbenchState.UNVERIFIED_THIS_SESSION
-                    displayList.add(
-                        if (hasLiveChanges) "Latest (_v$latestVersion + unverified changes)"
-                        else "Latest (_v$latestVersion)"
+                val options = mutableListOf<VersionOption>()
+                if (hasTempFailed) {
+                    options.add(
+                        VersionOption(
+                            key = AppCoderSettingsStore.VERSION_TEMP_FAILED,
+                            label = "⚠️ Failed Build (Temporary)",
+                            isTempFailed = true
+                        )
                     )
-                    displayList.addAll(versions.reversed().map { "_v$it" })
-                    _projectVersions.value = displayList
-                    _versionsUiVisible.value = true
-                } else {
-                    _versionsUiVisible.value = false
-                    _projectVersions.value = emptyList()
                 }
+                if (versions.isNotEmpty()) {
+                    val latestVersion = versions.last()
+                    versions.reversed().forEach { v ->
+                        val label = if (v == latestVersion) "_v$v (Latest working)" else "_v$v"
+                        options.add(VersionOption(key = "_v$v", label = label, isTempFailed = false))
+                    }
+                }
+                _projectVersions.value = options
+                _versionsUiVisible.value = options.isNotEmpty()
+            }
+        }
+    }
+
+    fun overrideTempFailedWithVersion(appName: String, targetVersionKey: String, onDone: () -> Unit = {}) {
+        settingsStore.clearTempFailedVersion(appName)
+        settingsStore.setLastSelectedVersion(appName, targetVersionKey)
+        viewModelScope.launch(Dispatchers.IO) {
+            if (targetVersionKey.startsWith("_v")) {
+                val allVersions = projectOperationsHandler.findProjectVersions(appName)
+                val latest = allVersions.lastOrNull()
+                val targetNum = targetVersionKey.substringAfter("_v")
+                val shouldBranch = latest != null && targetNum != latest
+                projectOperationsHandler.overwriteProjectWithVersion(
+                    appName,
+                    "${appName}${targetVersionKey}",
+                    shouldBranch
+                )
+            }
+            withContext(Dispatchers.Main) {
+                onProjectNameSelected(appName)
+                onDone()
             }
         }
     }
@@ -268,17 +349,39 @@ class FileEditorViewModel(application: Application) : AndroidViewModel(applicati
         _versionsUiVisible.postValue(false)
     }
 
-    fun saveApiKey(apiKey: String) {
-        val trimmedApiKey = apiKey.trim()
-        prefs.edit().putString(KEY_API_KEY, trimmedApiKey).apply()
-        this._storedApiKey = trimmedApiKey
+    fun getApiKeyForProvider(provider: String): String =
+        settingsStore.getApiKeyForProvider(provider)
+
+    fun setProvider(provider: String) {
+        _storedProvider = provider
+        _storedApiKey = settingsStore.getApiKeyForProvider(provider)
+        settingsStore.selectedApiProvider = provider
+        geminiHelper.setProvider(provider)
+        val effectiveModel = settingsStore.getEffectiveApiModel(provider)
+        _storedModelId = effectiveModel
+        geminiHelper.setModel(effectiveModel)
+        loadDailyRequestCount(effectiveModel)
     }
 
-    fun saveSelectedModel(modelId: String) {
-        prefs.edit().putString(KEY_GEMINI_MODEL, modelId).apply()
-        this._storedModelId = modelId
-        geminiHelper.setModel(modelId)
-        loadDailyRequestCount(modelId) // Loads and displays the count for the newly selected model
+    fun saveProviderAndApiKey(provider: String, apiKey: String) {
+        val trimmed = apiKey.trim()
+        _storedProvider = provider
+        _storedApiKey = trimmed
+        settingsStore.selectedApiProvider = provider
+        settingsStore.setApiKeyForProvider(provider, trimmed)
+        geminiHelper.setProvider(provider)
+    }
+
+    fun saveApiKey(apiKey: String) {
+        saveProviderAndApiKey(_storedProvider, apiKey)
+    }
+
+    fun saveSelectedModel(modelId: String, isCustom: Boolean = false) {
+        val effective = modelId.trim().ifBlank { DEFAULT_GEMINI_MODEL }
+        settingsStore.setActiveApiModel(_storedProvider, effective, isCustom)
+        this._storedModelId = effective
+        geminiHelper.setModel(effective)
+        loadDailyRequestCount(effective)
     }
 
     fun updateIsModifyingProjectFlag(isModifying: Boolean) {
@@ -287,21 +390,383 @@ class FileEditorViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    // =========================================================================
+    // Browser Subscription Mode: Persistent Multi-Batch State, Prompt & Apply
+    // =========================================================================
+
+    fun loadBatchStateFor(appName: String, versionKey: String) {
+        if (appName.isBlank()) {
+            runOnMainThread { _browserBatchState.value = null }
+            return
+        }
+        val persisted = settingsStore.getBatchState(appName, versionKey)
+        val next = persisted?.let {
+            BrowserBatchState(
+                appName = appName,
+                versionKey = versionKey,
+                completedBatches = it.completedBatches,
+                nextBatchNumber = it.nextBatchNumber,
+                appliedFilesSoFar = it.appliedFilesSoFar,
+                remainingFiles = it.remainingFiles,
+                batchOutputs = it.batchOutputs
+            )
+        }
+        runOnMainThread { _browserBatchState.value = next }
+    }
+
+    private fun persistAndPostBatchState(state: BrowserBatchState?) {
+        if (state != null) {
+            settingsStore.saveBatchState(
+                state.appName,
+                state.versionKey,
+                PersistedBatchState(
+                    completedBatches = state.completedBatches,
+                    nextBatchNumber = state.nextBatchNumber,
+                    appliedFilesSoFar = state.appliedFilesSoFar,
+                    remainingFiles = state.remainingFiles,
+                    batchOutputs = state.batchOutputs
+                )
+            )
+        }
+        _browserBatchState.postValue(state)
+    }
+
+    fun buildModelSwitchBatchPromptAsync(
+        appDescription: String,
+        onReady: (batchNumber: Int, prompt: String) -> Unit
+    ) {
+        val state = _browserBatchState.value ?: return
+        if (projectsBaseDir == null) {
+            projectsBaseDir = Environment.PROJECTS_DIR
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val projectDir = File(projectsBaseDir!!, state.appName)
+            val packageName = if (projectDir.exists()) {
+                ProjectFileUtils.findCommonPackageName(projectDir, state.appName, emptyList())
+            } else {
+                projectOperationsHandler.createPackageName(state.appName)
+            }
+            val nextBatchNum = state.nextBatchNumber
+            val prompt = BrowserAiBridge.buildModelSwitchBatchPrompt(
+                appName = state.appName,
+                appDescription = appDescription,
+                batchNumber = nextBatchNum,
+                appliedFilesSoFar = state.appliedFilesSoFar,
+                remainingFiles = state.remainingFiles,
+                packageName = packageName,
+                projectDir = projectDir.takeIf { it.exists() },
+                batchPreset = settingsStore.batchSizePreset
+            )
+            appendToViewModelLog(
+                "\n=== [USER PROMPT / CONTENT SENT] Model-Switch Full-Context Batch #$nextBatchNum ===\n" +
+                        prompt.take(3500) +
+                        (if (prompt.length > 3500) "\n... (${prompt.length} chars total copied to clipboard)" else "") +
+                        "\n=== [END USER PROMPT / CONTENT SENT] ===\n"
+            )
+            withContext(Dispatchers.Main) {
+                onReady(nextBatchNum, prompt)
+            }
+        }
+    }
+
+    /**
+     * Discards incomplete multi-batch progress AND reverts/removes the half-written files on disk.
+     */
+    fun discardIncompleteBatchesAndRevert(
+        appName: String,
+        versionKey: String,
+        onDone: (revertedToVersion: String?) -> Unit
+    ) {
+        if (projectsBaseDir == null) {
+            projectsBaseDir = Environment.PROJECTS_DIR
+        }
+        clearBrowserBatchState(appName, versionKey)
+        settingsStore.setVersionPastedResponse(appName, versionKey, "")
+
+        viewModelScope.launch(Dispatchers.IO) {
+            val versions = projectOperationsHandler.findProjectVersions(appName)
+            val latestWorking = versions.lastOrNull()
+            if (latestWorking != null) {
+                projectOperationsHandler.overwriteProjectWithVersion(
+                    appName,
+                    "${appName}_v$latestWorking",
+                    false
+                )
+            } else {
+                val incompleteDir = File(projectsBaseDir!!, appName)
+                if (incompleteDir.exists() && incompleteDir.isDirectory) {
+                    incompleteDir.deleteRecursively()
+                }
+            }
+            loadExistingProjectNames()
+            withContext(Dispatchers.Main) {
+                if (latestWorking != null) onProjectNameSelected(appName) else onProjectNameClearedOrNew()
+                onDone(latestWorking?.let { "_v$it" })
+            }
+        }
+    }
+
+    fun activateManualBatchContinuation(appName: String, versionKey: String, defaultNextBatch: Int = 2) {
+        val existing = _browserBatchState.value?.takeIf {
+            it.appName.equals(appName, ignoreCase = true) && it.versionKey == versionKey
+        }
+        if (existing != null) return
+
+        val projectDir = projectsBaseDir?.let { File(it, appName) }
+        val existingFiles = if (projectDir != null && projectDir.exists()) {
+            ProjectFileUtils.scanProjectFiles(projectDir)
+        } else emptyList()
+
+        persistAndPostBatchState(
+            BrowserBatchState(
+                appName = appName,
+                versionKey = versionKey,
+                completedBatches = (defaultNextBatch - 1).coerceAtLeast(1),
+                nextBatchNumber = defaultNextBatch.coerceAtLeast(2),
+                appliedFilesSoFar = existingFiles,
+                remainingFiles = emptyList()
+            )
+        )
+    }
+
+    fun clearBrowserBatchState(appName: String? = null, versionKey: String? = null) {
+        val targetApp = appName ?: _browserBatchState.value?.appName
+        val targetVer = versionKey ?: _browserBatchState.value?.versionKey
+        if (targetApp != null && !targetVer.isNullOrBlank()) {
+            settingsStore.saveBatchState(targetApp, targetVer, null)
+        }
+        runOnMainThread { _browserBatchState.value = null }
+    }
+
+    fun buildBrowserPromptAsync(
+        appName: String,
+        versionKey: String,
+        appDescription: String,
+        errorContext: String? = null,
+        onReady: (String) -> Unit
+    ) {
+        if (projectsBaseDir == null) {
+            projectsBaseDir = Environment.PROJECTS_DIR
+        }
+        clearBrowserBatchState(appName, versionKey)
+        viewModelScope.launch(Dispatchers.IO) {
+            val baseDir = projectsBaseDir!!
+            val projectDir = File(baseDir, appName)
+            val existingDir = projectDir.takeIf { it.exists() && it.isDirectory }
+            val packageName = if (existingDir != null) {
+                ProjectFileUtils.findCommonPackageName(existingDir, appName, emptyList())
+            } else {
+                projectOperationsHandler.createPackageName(appName)
+            }
+
+            val prompt = BrowserAiBridge.buildBrowserPrompt(
+                appName = appName,
+                appDescription = appDescription,
+                packageName = packageName,
+                existingProjectDir = existingDir,
+                errorContext = errorContext,
+                batchPreset = settingsStore.batchSizePreset
+            )
+
+            appendToViewModelLog(
+                "\n=== [USER PROMPT / CONTENT SENT] Browser Subscription (${settingsStore.browserProvider.displayName}) ===\n" +
+                        prompt.take(3500) +
+                        (if (prompt.length > 3500) "\n... (${prompt.length} chars total copied to clipboard)" else "") +
+                        "\n=== [END USER PROMPT / CONTENT SENT] ===\n"
+            )
+
+            withContext(Dispatchers.Main) {
+                onReady(prompt)
+            }
+        }
+    }
+
+    fun buildNextBatchPromptAsync(onReady: (batchNumber: Int, prompt: String) -> Unit) {
+        val state = _browserBatchState.value ?: return
+        if (projectsBaseDir == null) {
+            projectsBaseDir = Environment.PROJECTS_DIR
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val projectDir = File(projectsBaseDir!!, state.appName)
+            val packageName = if (projectDir.exists()) {
+                ProjectFileUtils.findCommonPackageName(projectDir, state.appName, emptyList())
+            } else {
+                projectOperationsHandler.createPackageName(state.appName)
+            }
+            val nextBatchNum = state.nextBatchNumber
+            val prompt = BrowserAiBridge.buildNextBatchPrompt(
+                batchNumber = nextBatchNum,
+                appliedFilesSoFar = state.appliedFilesSoFar,
+                remainingFiles = state.remainingFiles,
+                packageName = packageName,
+                batchPreset = settingsStore.batchSizePreset
+            )
+            appendToViewModelLog(
+                "\n=== [USER PROMPT / CONTENT SENT] Browser Batch #$nextBatchNum ===\n" +
+                        prompt +
+                        "\n=== [END USER PROMPT / CONTENT SENT] ===\n"
+            )
+            withContext(Dispatchers.Main) {
+                onReady(nextBatchNum, prompt)
+            }
+        }
+    }
+
+    fun applyBrowserPastedResponse(
+        appName: String,
+        versionKey: String,
+        appDescription: String,
+        selectedVersion: String?,
+        rawResponse: String,
+        autoBuildAfterFinalBatch: Boolean = true,
+        onBatchApplied: (batchNumber: Int, hasMore: Boolean, remainingFiles: List<String>) -> Unit = { _, _, _ -> },
+        onValidationFailure: (BrowserAiBridge.ParseResult.Failure) -> Unit
+    ) {
+        if (projectsBaseDir == null) {
+            projectsBaseDir = Environment.PROJECTS_DIR
+        }
+
+        when (val parsed = BrowserAiBridge.parseBrowserResponse(rawResponse, settingsStore.batchSizePreset)) {
+            is BrowserAiBridge.ParseResult.Failure -> {
+                settingsStore.setVersionError(appName, versionKey, "${parsed.userTitle}: ${parsed.userMessage}")
+                appendToViewModelLog("❌ Browser Response Format Error: ${parsed.userMessage}\n")
+                onValidationFailure(parsed)
+                return
+            }
+
+            is BrowserAiBridge.ParseResult.Success -> {
+                val mods = parsed.modifications
+                val prevBatch = _browserBatchState.value?.takeIf {
+                    it.appName.equals(appName, ignoreCase = true) && it.versionKey == versionKey
+                }
+                val thisBatchNumber = prevBatch?.nextBatchNumber ?: 1
+
+                _isLoading.postValue(true)
+                updateViewModelState(AiWorkflowState.GENERATING_CODE)
+                if (thisBatchNumber == 1) {
+                    AiSessionLogStore.startSession(appName, settingsStore.browserProvider.displayName)
+                }
+                appendToViewModelLog(
+                    "\n=== [CONTENT RECEIVED / LLM RESULT] Browser Batch #$thisBatchNumber (${settingsStore.browserProvider.displayName}) ===\n" +
+                            "Parsed ${mods.filesToWrite.size} file write(s), ${mods.filesToPatch.size} patch set(s), ${mods.filesToDelete.size} deletion(s). hasMore=${mods.hasMore}\n" +
+                            "=== [END CONTENT RECEIVED / LLM RESULT] ===\n"
+                )
+
+                viewModelScope.launch(Dispatchers.IO) {
+                    try {
+                        val isSpecificVersion = thisBatchNumber == 1 && selectedVersion != null && selectedVersion.startsWith("_v")
+                        if (isSpecificVersion) {
+                            val numericSelectedVersion = selectedVersion!!.substringAfter("_v")
+                            val allVersions = projectOperationsHandler.findProjectVersions(appName)
+                            val latestVersion = allVersions.lastOrNull()
+                            val shouldBranch = latestVersion != null && numericSelectedVersion != latestVersion
+                            val ok = projectOperationsHandler.overwriteProjectWithVersion(
+                                appName,
+                                "${appName}${selectedVersion}",
+                                shouldBranch
+                            )
+                            if (!ok) return@launch
+                        }
+
+                        val projectDir = if (projectOperationsHandler.projectExists(appName)) {
+                            File(projectsBaseDir!!, appName)
+                        } else {
+                            updateViewModelState(AiWorkflowState.CREATING_PROJECT_TEMPLATE)
+                            projectOperationsHandler.createNewProjectFromTemplateSync(appName, appDescription)
+                        }
+
+                        currentProjectDirBridge = projectDir
+                        ProjectFileUtils.saveProjectMeta(projectDir, appName, appDescription)
+
+                        ProjectFileUtils.processFileChangesAndDeletions(
+                            projectDir = projectDir,
+                            filesToWrite = mods.filesToWrite,
+                            filesToPatch = mods.filesToPatch,
+                            filesToDelete = mods.filesToDelete,
+                            logAppender = { msg -> appendToLogBridge(msg) }
+                        ) { writeOk, writeErr, delOk, delErr ->
+                            loadExistingProjectNames()
+                            val touchedNow = (mods.filesToWrite.keys + mods.filesToPatch.keys).distinct()
+                            val allAppliedSoFar = ((prevBatch?.appliedFilesSoFar ?: emptyList()) + touchedNow).distinct()
+
+                            if (writeErr > 0 || delErr > 0) {
+                                val warnMsg = "Batch #$thisBatchNumber: applied $writeOk file(s), but $writeErr write(s) and $delErr deletion(s) failed."
+                                settingsStore.setVersionError(appName, versionKey, warnMsg)
+                                appendToLogBridge("⚠️ $warnMsg\n")
+                            }
+
+                            if (mods.hasMore) {
+                                val updatedOutputs = (prevBatch?.batchOutputs ?: emptyList()) + rawResponse
+                                val nextState = BrowserBatchState(
+                                    appName = appName,
+                                    versionKey = versionKey,
+                                    completedBatches = thisBatchNumber,
+                                    nextBatchNumber = thisBatchNumber + 1,
+                                    appliedFilesSoFar = allAppliedSoFar,
+                                    remainingFiles = mods.remainingFiles,
+                                    batchOutputs = updatedOutputs
+                                )
+                                persistAndPostBatchState(nextState)
+                                displayAiConclusionBridge(
+                                    "Batch #$thisBatchNumber saved ($writeOk file(s)). Waiting for Batch #${thisBatchNumber + 1}.\n" +
+                                            (mods.conclusion ?: "")
+                                )
+                                updateViewModelState(AiWorkflowState.IDLE)
+                                runOnMainThread {
+                                    _statusText.value = "Batch #$thisBatchNumber saved! Copy Batch #${thisBatchNumber + 1} to continue."
+                                    onBatchApplied(thisBatchNumber, true, mods.remainingFiles)
+                                }
+                            } else {
+                                clearBrowserBatchState(appName, versionKey)
+                                displayAiConclusionBridge(
+                                    mods.conclusion
+                                        ?: "Completed in $thisBatchNumber batch(es): applied ${allAppliedSoFar.size} file(s)."
+                                )
+                                if (writeOk == 0 && delOk == 0) {
+                                    val failMsg = if (writeErr > 0) {
+                                        "Could not apply the pasted changes ($writeErr file write/patch error(s)). Ask the model to resend the COMPLETE fixed file(s) using ===FILE: path=== ... ===END_FILE=== (no partial patches)."
+                                    } else {
+                                        "No files were modified from the pasted response. Check the Log tab for details."
+                                    }
+                                    handleViewModelError(failMsg, null)
+                                } else {
+                                    updateViewModelState(AiWorkflowState.READY_FOR_ACTION)
+                                    runOnMainThread {
+                                        onBatchApplied(thisBatchNumber, false, emptyList())
+                                    }
+                                    if (autoBuildAfterFinalBatch) {
+                                        triggerBuildBridge(projectDir, runAfterBuild = true)
+                                    }
+                                }
+                            }
+                        }
+                    } catch (e: Exception) {
+                        handleViewModelError("Failed to apply browser output: ${e.message}", e)
+                    }
+                }
+            }
+        }
+    }
+
+    // =========================================================================
+    // API Mode Workflow
+    // =========================================================================
+
     private fun buildGenerationPrompt(appName: String, userDescription: String): String {
         return """
-        **AI GOAL: Full Android App Implementation**
-        You are an expert Android developer... Your task is to generate all the necessary code for a new Android application based on the user's request.
-        ... (rest of the detailed prompt)
-        **App Name:** "$appName"
-        **App Description:** "$userDescription"
-    """.trimIndent()
+     **AI GOAL: Full Android App Implementation**
+     You are an expert Android developer. Implement a complete, compiling Android application based on the user's request.
+     **App Name:** "$appName"
+     **App Description:** "$userDescription"
+     **IMPORTANT:** Keep MainActivity.kt, activity_main.xml, and ViewBinding / view IDs (such as toolbar or fab) strictly in sync across your batches—never leave template placeholder code behind.
+ """.trimIndent()
     }
 
     fun initiateWorkflow(appName: String, appDescription: String, apiKey: String, selectedModelId: String, selectedVersion: String?) {
         if (projectsBaseDir == null) {
-            handleViewModelError("Projects base directory not set in ViewModel.", null)
-            return
+            projectsBaseDir = Environment.PROJECTS_DIR
         }
+        storedAppName = appName
         currentApiKeyForWorkflow = apiKey
         saveApiKey(apiKey)
         saveSelectedModel(selectedModelId)
@@ -309,59 +774,48 @@ class FileEditorViewModel(application: Application) : AndroidViewModel(applicati
         _logOutput.postValue(StringBuilder())
         _logOutputString.postValue("")
         _aiConclusion.postValue(null)
-        updateViewModelState(AiWorkflowState.IDLE)
-        appendToViewModelLog("Workflow initiated for App: $appName, Model: $selectedModelId\n")
+        AiSessionLogStore.startSession(appName, selectedModelId)
+
+        _isLoading.postValue(true)
+        updateViewModelState(AiWorkflowState.GENERATING_CODE)
+
+        appendToViewModelLog("Workflow initiated for App: $appName | Provider: $_storedProvider | Model: $selectedModelId\n")
+        appendToViewModelLog("Goal Description: $appDescription\n")
         Log.i(TAG, "WORKFLOW_START: App: '$appName', SelectedVersion: '$selectedVersion'")
 
         val isRetryPrompt = appDescription.contains("Please analyze the original app description", ignoreCase = true)
 
-        viewModelScope.launch(Dispatchers.IO) {
+        workflowJob?.cancel()
+        workflowJob = viewModelScope.launch(Dispatchers.IO) {
             var shouldBranch = false
             var finalPrompt = appDescription
 
-            val isModificationFromSpecificVersion = selectedVersion != null && !selectedVersion.startsWith("Latest")
-            Log.d(TAG, "isModificationFromSpecificVersion: $isModificationFromSpecificVersion")
+            val isModificationFromSpecificVersion = selectedVersion != null && selectedVersion.startsWith("_v")
 
             if (isModificationFromSpecificVersion && !isRetryPrompt) {
                 val numericSelectedVersion = selectedVersion!!.substringAfter("_v")
-                Log.d(TAG, "User selected specific version: '$numericSelectedVersion'")
-
                 val allVersions = projectOperationsHandler.findProjectVersions(appName)
                 val latestVersion = allVersions.lastOrNull()
-                Log.d(TAG, "All versions found: $allVersions. Latest version is: $latestVersion")
 
-                if (latestVersion != null && numericSelectedVersion != latestVersion) {
-                    shouldBranch = true
-                    Log.i(TAG, "BRANCHING_DECISION: TRUE. Selected version ('$numericSelectedVersion') is not the latest ('$latestVersion').")
-                } else {
-                    shouldBranch = false
-                    Log.i(TAG, "BRANCHING_DECISION: FALSE. Selected version is the latest or no other versions exist.")
-                }
+                shouldBranch = latestVersion != null && numericSelectedVersion != latestVersion
 
                 updateViewModelState(AiWorkflowState.PREPARING_EXISTING_PROJECT)
                 val workbenchMessage = if (shouldBranch) "for branching" else "to reset to latest"
                 appendToViewModelLog("Preparing workbench from $selectedVersion $workbenchMessage\n")
                 val versionProjectName = "${appName}${selectedVersion}"
 
-                Log.i(TAG, "Calling overwriteProjectWithVersion. shouldBranch = $shouldBranch")
                 val success = projectOperationsHandler.overwriteProjectWithVersion(appName, versionProjectName, shouldBranch)
                 if (!success) {
                     Log.e(TAG, "overwriteProjectWithVersion failed. Aborting workflow.")
                     return@launch
                 }
-
             } else if (isRetryPrompt) {
                 appendToViewModelLog("Automated Retry: Skipping workbench overwrite.\n")
-                Log.i(TAG, "This is an automated retry, skipping workbench overwrite.")
             } else {
-                Log.i(TAG, "This is a new/linear modification from 'Latest'.")
                 val workbench = File(projectsBaseDir!!, appName)
                 if (workbench.isDirectory &&
                     AppVersionStore.workbenchState(workbench) == AppVersionStore.WorkbenchState.UNVERIFIED_PREVIOUS_SESSION
                 ) {
-                    // The IDE was closed completely since these changes were made and they were never
-                    // built + installed successfully -> they are not a stored version. Start again
-                    // from the last working version.
                     val latest = projectOperationsHandler.findProjectVersions(appName).lastOrNull()
                     if (latest != null) {
                         updateViewModelState(AiWorkflowState.PREPARING_EXISTING_PROJECT)
@@ -376,14 +830,10 @@ class FileEditorViewModel(application: Application) : AndroidViewModel(applicati
 
             if (!isRetryPrompt) {
                 finalPrompt = if (shouldBranch) {
-                    Log.i(TAG, "PROMPT_SELECTION: Branching workflow. Using simple prompt to protect bookmark.")
                     appDescription
                 } else {
-                    Log.i(TAG, "PROMPT_SELECTION: Linear workflow. Using enhanced generation prompt.")
                     buildGenerationPrompt(appName, appDescription)
                 }
-            } else {
-                Log.i(TAG, "PROMPT_SELECTION: Retry workflow. Using provided description as-is.")
             }
 
             try {
@@ -392,7 +842,7 @@ class FileEditorViewModel(application: Application) : AndroidViewModel(applicati
                 val isExistingProject = projectOperationsHandler.projectExists(appName)
 
                 if (isExistingProject) {
-                    Log.d(TAG, "Project exists. Starting modification flow...")
+                    ProjectFileUtils.saveProjectMeta(projectDir, appName, appDescription)
                     geminiWorkflowCoordinator.startModificationFlow(
                         appName = appName,
                         appDescription = finalPrompt,
@@ -401,7 +851,6 @@ class FileEditorViewModel(application: Application) : AndroidViewModel(applicati
                         autoRun = true
                     )
                 } else {
-                    Log.d(TAG, "Project does not exist. Starting new project template creation...")
                     updateViewModelState(AiWorkflowState.CREATING_PROJECT_TEMPLATE)
                     projectOperationsHandler.createNewProjectFromTemplate(appName, finalPrompt)
                 }
@@ -418,17 +867,28 @@ class FileEditorViewModel(application: Application) : AndroidViewModel(applicati
     private fun appendToViewModelLog(text: String) {
         runOnMainThread {
             _logOutput.value?.append(text)
-            _logOutputString.value = _logOutput.value.toString()
+            val full = _logOutput.value.toString()
+            _logOutputString.value = full
+            AiSessionLogStore.updateLog(full)
         }
     }
 
     private fun handleViewModelError(message: String, e: Exception?) {
         runOnMainThread {
             if (e != null) { Log.e(TAG, message, e) } else { Log.e(TAG, message) }
-            _logOutput.value?.append("❌ ERROR: $message\n")
+
+            val isTimeout = message.contains("timeout", ignoreCase = true) || e is java.net.SocketTimeoutException
+            val displayMessage = if (isTimeout && settingsStore.batchSizePreset != BatchSizePreset.SMALL) {
+                "$message\n\n💡 Tip: You are currently using '${settingsStore.batchSizePreset.shortLabel}' batch size. Lower Batch Size in ⚙ Settings to split work into smaller requests and avoid timeouts."
+            } else {
+                message
+            }
+
+            settingsStore.lastErrorText = displayMessage
+            _logOutput.value?.append("❌ ERROR: $displayMessage\n")
             _logOutputString.value = _logOutput.value.toString()
             updateViewModelState(AiWorkflowState.ERROR)
-            _uiErrorEvent.value = message
+            _uiErrorEvent.value = displayMessage
         }
     }
 
@@ -436,9 +896,11 @@ class FileEditorViewModel(application: Application) : AndroidViewModel(applicati
 
     private fun updateViewModelState(newState: AiWorkflowState) {
         runOnMainThread {
-            if (_workflowState.value == newState && newState != AiWorkflowState.READY_FOR_ACTION) return@runOnMainThread
+            if (_workflowState.value == newState &&
+                newState != AiWorkflowState.READY_FOR_ACTION &&
+                newState != AiWorkflowState.IDLE
+            ) return@runOnMainThread
             _workflowState.value = newState
-            Log.d(TAG, "State changed to (VM): $newState")
 
             val currentIsLoading = newState !in listOf(
                 AiWorkflowState.IDLE,
@@ -461,7 +923,7 @@ class FileEditorViewModel(application: Application) : AndroidViewModel(applicati
                 AiWorkflowState.READY_FOR_ACTION -> if (_isModifyingProject.value == true) "Project modified. Ready." else "New project generated. Ready."
                 AiWorkflowState.AWAITING_BUILD_RESULT -> "Building project..."
                 AiWorkflowState.ANALYZING_BUILD_ERROR -> "Analyzing build error..."
-                AiWorkflowState.ERROR -> "Error occurred (see log)"
+                AiWorkflowState.ERROR -> "Error occurred (see Error box & Log)"
             }
             if (_statusText.value != newStatusText) _statusText.value = newStatusText
         }
@@ -469,5 +931,135 @@ class FileEditorViewModel(application: Application) : AndroidViewModel(applicati
 
     fun fetchModelsFromApi(provider: String, apiKey: String, callback: (List<String>) -> Unit) {
         geminiHelper.fetchAvailableModels(provider, apiKey, callback)
+    }
+
+    fun stopAiGeneration() {
+        workflowJob?.cancel()
+        workflowJob = null
+        geminiWorkflowCoordinator.cancelWorkflow()
+        runOnMainThread {
+            _workflowState.value = AiWorkflowState.IDLE
+            _isLoading.value = false
+            _statusText.value = "Stopped by user — ready to run again"
+        }
+    }
+
+    /**
+     * Used when the user intentionally cancels a downgrade prompt or wrong-model run.
+     * Resets the pipeline cleanly without polluting the Error Box or showing an error popup.
+     */
+    fun cancelWorkflowQuietly(reason: String) {
+        workflowJob?.cancel()
+        workflowJob = null
+        geminiWorkflowCoordinator.cancelWorkflow()
+        appendToViewModelLog("\nℹ️ Cancelled: $reason\n")
+        runOnMainThread {
+            _workflowState.value = AiWorkflowState.IDLE
+            _isLoading.value = false
+            _statusText.value = reason
+        }
+    }
+
+    fun renameExistingProject(
+        oldName: String,
+        newName: String,
+        onResult: (success: Boolean, errorMessage: String?) -> Unit
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val ok = projectOperationsHandler.renameProjectAndVersions(oldName, newName)
+            if (ok) {
+                settingsStore.renameAppState(oldName, newName)
+                loadExistingProjectNames()
+                withContext(Dispatchers.Main) {
+                    onProjectNameSelected(newName)
+                    onResult(true, null)
+                }
+            } else {
+                withContext(Dispatchers.Main) {
+                    onResult(false, "Could not rename '$oldName' to '$newName'. Check that '$newName' does not already exist.")
+                }
+            }
+        }
+    }
+
+    fun buildAndRunExistingProject(appName: String, selectedVersion: String?) {
+        val baseDir = projectsBaseDir ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            val isSpecificVersion = selectedVersion != null && selectedVersion.startsWith("_v")
+            if (isSpecificVersion) {
+                val versionProjectName = "${appName}${selectedVersion}"
+                projectOperationsHandler.overwriteProjectWithVersion(appName, versionProjectName, false)
+            }
+            val projectDir = File(baseDir, appName)
+            if (projectDir.exists() && projectDir.isDirectory) {
+                ProjectFileUtils.configureDevBridgeInProject(
+                    projectDir = projectDir,
+                    projectName = appName,
+                    enableDevBridge = ProjectFileUtils.isDevBuildEnabled,
+                    logAppender = { msg -> appendToLogBridge(msg) }
+                )
+                triggerBuildBridge(projectDir, runAfterBuild = true)
+            } else {
+                handleViewModelError("Project folder '${projectDir.name}' does not exist.", null)
+            }
+        }
+    }
+
+    /**
+     * Builds a clean, friend-ready APK (Dev Bridge stripped) for a verified working version (_v1, _v2, ...)
+     * and triggers EditorHandlerActivity's export/share dialog once compiled.
+     */
+    fun buildShareableApkForVersion(appName: String, versionKey: String) {
+        val baseDir = projectsBaseDir ?: Environment.PROJECTS_DIR
+        viewModelScope.launch(Dispatchers.IO) {
+            if (versionKey.startsWith("_v")) {
+                val ok = projectOperationsHandler.overwriteProjectWithVersion(
+                    appName,
+                    "${appName}${versionKey}",
+                    false
+                )
+                if (!ok) return@launch
+            }
+            val projectDir = File(baseDir, appName)
+            if (!projectDir.exists() || !projectDir.isDirectory) {
+                handleViewModelError("Project folder '${projectDir.name}' does not exist.", null)
+                return@launch
+            }
+
+            // Strip Dev Bridge so the friend's APK has no floating AI Fix button or AppCoder hooks
+            ProjectFileUtils.configureDevBridgeInProject(
+                projectDir = projectDir,
+                projectName = appName,
+                enableDevBridge = false,
+                logAppender = { msg -> appendToLogBridge(msg) }
+            )
+            BrowserAiBridge.ensureAndroid14LogSenderPermissions(projectDir)
+
+            runOnMainThread {
+                try {
+                    com.itsaky.androidide.projects.IProjectManager.getInstance().openProject(projectDir)
+                    val appCtx = getApplication<Application>().applicationContext
+                    val intent = android.content.Intent(
+                        appCtx,
+                        com.itsaky.androidide.activities.editor.EditorActivityKt::class.java
+                    ).apply {
+                        putExtra(com.itsaky.androidide.activities.editor.EditorActivityKt.EXTRA_AUTO_BUILD_PROJECT, true)
+                        putExtra(com.itsaky.androidide.activities.editor.EditorHandlerActivity.EXTRA_EXPORT_SHAREABLE_APK, true)
+                        putExtra(com.itsaky.androidide.activities.editor.EditorHandlerActivity.EXTRA_EXPORT_VERSION_KEY, versionKey)
+                        putExtra(com.itsaky.androidide.activities.editor.EditorHandlerActivity.EXTRA_EXPORT_APP_NAME, appName)
+                        addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                    }
+                    appCtx.startActivity(intent)
+                    appendToViewModelLog("📤 Building clean shareable APK (no Dev Bridge) for '$appName' ($versionKey)...\n")
+                } catch (e: Exception) {
+                    handleViewModelError("Failed to start shareable APK build: ${e.message}", e)
+                }
+            }
+        }
+    }
+
+    fun logModelSwitch(provider: String, modelId: String) {
+        appendToViewModelLog("\n🔄 Active config updated: [$provider] / [$modelId].\n")
+        AiSessionLogStore.startSession(storedAppName ?: "AppCoder", modelId)
     }
 }

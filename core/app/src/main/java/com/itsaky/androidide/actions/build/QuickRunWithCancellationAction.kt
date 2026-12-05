@@ -80,10 +80,10 @@ class QuickRunWithCancellationAction(context: Context, override val order: Int) 
     }
 
     if (data.isBuildInProgress()) {
-      label = context.getString(R.string.title_cancel_build)
+      label = "Stop Build"
       icon = ContextCompat.getDrawable(context, R.drawable.ic_stop_daemons)
     } else {
-      label = context.getString(R.string.quick_run_debug)
+      label = "Build & Run Project"
       icon = ContextCompat.getDrawable(context, R.drawable.ic_run_outline)
     }
 
@@ -176,7 +176,10 @@ class QuickRunWithCancellationAction(context: Context, override val order: Int) 
   }
 
   private fun cancelBuild(): Boolean {
+    // Stop the AI Auto-Fix loop immediately when the user manually cancels a build
     log.info("Sending build cancellation request...")
+    com.itsaky.androidide.dialogs.AutoFixStateManager.disableAutoFixMode()
+
     val builder = Lookup.getDefault().lookup(BuildService.KEY_BUILD_SERVICE)
     if (builder?.isToolingServerStarted() != true) {
       flashError(com.itsaky.androidide.projects.R.string.msg_tooling_server_unavailable)

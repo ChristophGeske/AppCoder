@@ -107,7 +107,7 @@ constructor(
       }
     mediator.attach()
     binding.pager.isUserInputEnabled = false
-    binding.pager.offscreenPageLimit = pagerAdapter.itemCount - 1
+    binding.pager.offscreenPageLimit = pagerAdapter.itemCount
 
     binding.tabs.addOnTabSelectedListener(
       object : OnTabSelectedListener {
@@ -211,7 +211,8 @@ constructor(
     } else {
       0f
     }
-    val padding = insetBottom * paddingScale
+    val padding = insetBottom + paddingScale
+
     binding.headerContainer.apply {
       updateLayoutParams<ViewGroup.LayoutParams> {
         height = ((collapsedHeight + padding) * heightScale).roundToInt()

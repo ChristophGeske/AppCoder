@@ -25,6 +25,18 @@
   <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
   <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
+  <!-- Allows AppCoder to resume already-open AI apps (ChatGPT, Claude, Gemini) on Android 11+ -->
+  <queries>
+    <package android:name="com.openai.chatgpt" />
+    <package android:name="com.anthropic.claude" />
+    <package android:name="com.google.android.apps.bard" />
+    <intent>
+      <action android:name="android.intent.action.VIEW" />
+      <category android:name="android.intent.category.BROWSABLE" />
+      <data android:scheme="https" />
+    </intent>
+  </queries>
+
   <application
       android:allowBackup="false"
       android:allowNativeHeapPointerTagging="false"
@@ -88,6 +100,10 @@
     <!-- ADDED FileEditorActivity HERE -->
     <activity
         android:name=".dialogs.FileEditorActivity"
+        android:theme="@style/Theme.AppCoder.AiStudio"
+        android:exported="true"
+        android:launchMode="singleTop"
+        android:windowSoftInputMode="adjustResize"
         android:label="AI App Editor"
         android:parentActivityName=".activities.MainActivity" >
       <meta-data
