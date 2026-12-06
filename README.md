@@ -6,7 +6,7 @@
 
 ## 🚀 Get Started with AppCoder v2.0 (Alpha)
 
-This video shows the initial setup and a first app build. In total it will take around 25 minutes. 
+This video shows the initial setup and a first app build. In total it will take around 25 minutes. Subsequent app builds should only take around 3 minutes.
 
 [![AppCoder - How to install and initial app build](https://img.youtube.com/vi/E7-6UE0HlGc/maxresdefault.jpg)](https://www.youtube.com/watch?v=E7-6UE0HlGc)
 
