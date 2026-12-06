@@ -6,6 +6,12 @@
 
 ## 🚀 Get Started with AppCoder v2.0 (Alpha)
 
+This video shows the initial setup and a first app build. In total it will take around 25 minutes. 
+
+[![AppCoder - How to install and initial app build](https://img.youtube.com/vi/E7-6UE0HlGc/maxresdefault.jpg)](https://www.youtube.com/watch?v=E7-6UE0HlGc)
+
+
+
 1.  **⬇️ Download the APK:**
     - Go to the **[latest release page](https://github.com/ChristophGeske/AppCoder/releases)**
     - Download `app-arm64-v8a-dev.apk` (for almost all modern Android phones) or another `.apk` matching your device.
