@@ -236,55 +236,46 @@ AppCoder parses the files (full writes, surgical patches, or deletions), writes 
 
 ## 🔮 Future Ideas & Development Roadmap
 
-This section outlines a roadmap of potential improvements and features for AppCoder. These are ideas I've collected over time. I don't know if or when we'll get there, but they all seem possible. Some ideas excite me more than others, and if vibe coding keeps improving as I expect, all these features might be written completely autonomously by LLMs soon.
+This section outlines a roadmap of potential improvements and features for AppCoder. These are ideas collected over time—some are near-term engineering goals, while others are ambitious long-term experiments. As LLMs and agentic coding keep improving, many of these may become practical sooner than others.
 
-**🧠 Core Intelligence & Context**
-- **Persistent Conversation History:** Store generation history within project files so the AI remembers all previous changes, errors, and fixes, even after the app is reloaded.
-- **Prompt Caching:** Implement context caching to avoid reloading and re-analyzing unchanged code, significantly reducing costs and generation time.
+**🧠 Context, Memory & Version Control**
+- **Git-Backed Diffs & Persistent History:** Integrate Git under the hood so the AI tracks clean diffs, past fixes, and full project history across sessions instead of resending entire files every time.
+- **Smart Context Resets ("Roguelite Restarts"):** Detect when an LLM gets stuck optimizing a broken path, automatically start a fresh context window, and carry over only the verified working state and lessons learned so far.
+- **Line-Numbered & Targeted Code Patching:** Send temporary line numbers or method-level anchors so models can output minimal, exact edits instead of rewriting whole files—cutting token usage and generation time.
+- **Prompt Caching & Summarized Context:** Cache unchanged project files and summarize long error logs with a fast model before handing them to a larger model.
+- **Feature & Ticket Graph:** Maintain a structured graph/checklist of requested features and past ideas so neither the user nor the AI forgets requirements across iterations.
 
-**🤖 Advanced Generation Strategies**
-- **Multi-Model Routing:** Employ a "small-model-first" strategy for initial drafts and simple tasks, intelligently routing complex problems or reviews to more powerful, larger models. (Partly realized already)
-- **Parallel Generation & A/B Testing:** Run multiple models (or the same model with different parameters) simultaneously to generate several versions of an app, allowing the user to choose the best one.
-- **Automated Model Selection:** The system intelligently chooses the best model or combination of models based on the app's complexity, category, and historical performance data.
-- **Model Performance Tracking:** Implement an internal ELO-style rating system that tracks which models and prompts succeed at which types of tasks to continuously optimize the selection process.
-- **Refactoring & Modernization:** Analyze the user's existing projects and suggest or automatically apply improvements to code structure, dependencies, and style.
-- **Backward Code Generation:** Plan the user's entire app architecture and skeleton first, then generate individual components in parallel using multiple LLMs for a potentially faster end-to-end process.
+**🤖 Smarter Generation & Multi-Model Strategies**
+- **Automated Chat-App Handoff:** Optional on-device automation to open your chosen AI chat app, paste the prompt, and retrieve the reply automatically—removing manual copy-paste friction in Chat Mode.
+- **Conservative Multi-Model Routing:** Let fast, cheap models draft boilerplate and apply patches while reserving stronger models for architecture planning, critical bug reviews, or escalating only when smaller models get stuck.
+- **Cross-Provider Consensus & Parallel Builds:** Run tricky tasks across multiple models (e.g., Google, OpenAI, Anthropic) in parallel, run fast automated checks on each branch, and keep only the working version.
+- **Automated Model Benchmarking & Routing:** Run background test suites across models and prompts to track real build/runtime success rates (an internal ELO) and recommend or auto-select the best model for each task.
+- **Deterministic Hooks & Custom Project Rules:** Run programmatic checks (linters, Checkstyle, schema validation, and reusable rules like preventing screen-rotation crashes) before wasting LLM tokens, keeping models strictly within guardrails.
+- **Scoped Editing Modes:** Let users restrict the AI to specific layers (e.g., *"only edit UI/visuals, lock core logic"*) for safer, more predictable modifications.
 
-**🔧 Error Handling & Quality Assurance**
-- **Test-Driven Development (TDD):** Automatically generate and run unit tests for logic and UI tests for user interactions before each build to catch regressions and validate functionality.
-- **Security & Vulnerability Scanning:** Check for common security flaws like hardcoded credentials, insecure network requests, or data exposure, and suggest fixes.
-- **Performance Profiling:** Automatically measure the generated app's memory usage, battery drain, and startup time, allowing the AI to suggest optimizations.
-- **Unit Test Prototype App:** Build a test/prototype app first, allowing the user to try out different ideas like various slider versions or layouts, and use the feedback to iteratively improve the main app.
+**🔧 Automated Testing & Quality Assurance**
+- **On-Device UI Testing Agent (App MCP / Overlay):** An automated testing overlay that launches the generated app, taps through screens, verifies interactive elements, and feeds failures straight back to the AI before stripping test hooks for release.
+- **Persistent Regression Tests & Contracts:** Automatically generate unit/UI tests or behavioral contracts for every working feature and re-run them on every future edit so new changes never silently break existing functionality.
+- **Visual Before/After & Onion-Skin Diff:** Side-by-side slider and pixel-highlight ("onion skin") comparison of app screenshots before and after an AI change, plus letting users circle broken UI areas on a screenshot to request fixes.
+- **Pre-Build Static, Security & Performance Checks:** Catch common issues (security flaws, missing permissions, memory leaks, infinite loops) before compiling or deploying.
 
-**💡 User Experience & Interface**
-- **Interactive Chat & Brainstorming Mode:** Allow users to have a conversation with the AI to brainstorm and refine their app idea before committing to a full build.
-- **Visual Prototyping:** Integrate an image model to generate mockups or a logo based on the app description, letting the user approve the visual design before code generation begins. Draw-a-UI allows users to sketch a simple wireframe of their app's interface, which a vision model then translates into a layout and functional components.
-- **Voice Input:** Enable speech-to-text for describing the app and dictating modifications for a hands-free experience.
-- **Localization & Accessibility:** Build apps with internationalization (multi-language support) from the start and automatically check for accessibility issues.
-- **Live Preview Environment:** Instead of waiting for a full build, generate a web-based preview of the app that updates in near real-time as the user modifies their description.
+**💡 User Experience & Creation Flow**
+- **Interactive Brainstorming & Planning Mode:** Chat with the AI to refine an idea, break complex apps into an interactive feature board, and estimate complexity/code size before starting the first build.
+- **Fast Live Preview & Cloud Build Option:** Preview UI changes rapidly (e.g., via a lightweight web/HTML prototype) before committing to a full Gradle compile, plus optional cloud build offloading to cut wait times on slower phones.
+- **Voice & Multimodal Input:** Describe apps and modifications via voice (including hands-free dictation), attach screenshots, UI wireframes ("Draw-a-UI"), logos, or audio assets directly to prompts.
+- **Adaptive Skill Levels & Learning Mode:** Adjust explanations and controls for beginners vs. developers—including an educational mode that explains how your generated app's code works in plain language.
+- **Real-Time Cost, Time & Usage Insights:** Estimate and display actual API cost, latency, and token usage per generation and per app.
 
-**🚀 Expanding Capabilities**
-- **Device Integration & Sensor Showcase:** Provide app templates with examples of how to access phone sensors (GPS, camera, accelerometer) or how to add safe login functionalities, making the resulting apps easier to build for the AI and safer because it uses tested code parts.
-- **Hybrid Template System:** Combine the reliability of human-vetted code templates for common app structures with the flexibility of AI generation for custom features.
-- **Code-to-Design Translation:** Use vision models to analyze a screenshot of the generated app and compare it against the user's initial request for a visual feedback loop.
-- **Multimodal Prompts:** Let users combine text, images (for style reference), and audio clips (for sound effects or instructions) into a single, rich prompt for the AI.
+**🚀 Templates, Capabilities & Ecosystem**
+- **Hybrid Verified Templates & Sensor Modules:** Combine AI flexibility with human-vetted, pre-tested building blocks for phone sensors (camera, GPS, gyroscope), safe authentication, and common app skeletons.
+- **Editable Project Sharing & Community Remixing:** Share not only standalone APKs, but editable AppCoder project bundles so friends or community members can open, inspect, and remix your app on their own phone.
+- **Existing-App Discovery:** Optionally check if a well-built existing app already solves the user's request before building a simpler clone from scratch.
+- **Personalized Micro-App Recommendations:** Learn from the apps a user builds and uses to suggest helpful, personalized micro-tools—and optionally retry previously failed app ideas automatically when stronger models release.
 
-**🌐 Community & Ecosystem**
-- **Community App Marketplace:** Allow users to publish their successful apps to a shared space where others can use, remix, and build upon them.
-- **Developer Marketplace:** Connect users who have a successful prototype with professional developers to take their app to the next level.
-
-**📊 Analytics & Learning**
-- **Automated Prompt Optimization:** Anonymously analyze which app descriptions lead to successful builds and use that data to refine system prompts.
-- **Feature Complexity Estimator:** Before generation, analyze the user's prompt to predict the probability of a successful build and manage user expectations.
-- **Cost & Time Calculator:** Provide a real-time estimate of the API costs and time required for the generation process based on the app's complexity.
-- **Visual Dependency Graph:** Generate a simple visual map showing how the different files and components in the project connect to each other, helping users understand the app's architecture.
-- **AI-Powered Feature Board:** Convert a user's initial complex description into a Kanban or Trello-like board of features. The user can then prioritize, and the AI builds one feature at a time, ensuring a more stable, incremental development process.
-
-**🔬 Research Directions**
-- **Agent Architecture Benchmarking:** Empirically compare different agentic approaches against monolithic generation for app creation tasks.
-- **Cost-Benefit Analysis:** Determine if multi-step, cheap-model-first strategies are ultimately more economical and faster than using a single, powerful model from the start.
-- **Autonomous Improvement Agent:** Design an agent that can autonomously scan GitHub, research papers, and app store trends to discover and implement better coding patterns and features into the AppCoder system itself.
-
+**🔬 Long-Term Research Directions**
+- **Harness & Agent Benchmarking:** Empirically compare monolithic prompting vs. multi-agent harnesses, diff-based workflows, and test-driven loops on real Android app creation tasks.
+- **Human-in-the-Loop Optimization:** Measure the ideal balance between full autonomy and targeted user decisions depending on app complexity and reliability requirements.
+- **Self-Improving AppCoder (Sandboxed):** Explore controlled self-improvement where an agent researches new coding patterns, runs AppCoder's own benchmark suite, and proposes verified improvements without risking regressions.
 
 ## 📜 License
 
