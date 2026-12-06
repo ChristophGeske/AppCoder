@@ -4,18 +4,15 @@
 
 ---
 
-## 🚀 Get Started with the Early Alpha Release!
-
-**The First AppCoder Version is ready for you to test!**
+## 🚀 Get Started with AppCoder v2.0 (Alpha)
 
 1.  **⬇️ Download the APK:**
-    *   Go to the **[latest release page](https://github.com/ChristophGeske/AppCoder/releases)**
-    *   Download `app-arm64-v8a-release.apk` or another .apk according to your device type.
+    - Go to the **[latest release page](https://github.com/ChristophGeske/AppCoder/releases)**
+    - Download `app-arm64-v8a-release.apk` (for almost all modern Android phones) or another `.apk` matching your device.
 
-2.  **🔑 Get Your Free Gemini API Key:**
-    *   AppCoder needs a free Gemini API key to generate code automatically.
-    *   Visit Google AI Studio: [https://aistudio.google.com/apikey](https://aistudio.google.com/apikey)
-    *   Sign in and click "Create API key". Copy this key (ideally to your phone's clipboard).
+2.  **💬 Pick Your AI Mode (No API Key Required!):**
+    - **AI Chat / Subscription Mode (Recommended Default):** Use your existing free or paid chat apps (**Gemini, ChatGPT, Claude, Google AI Studio**, or **any other AI chat**) via copy & paste. No API key or billing account needed.
+    - **Direct API Mode (Optional):** If you prefer automated API calls, you can still enter an API key (e.g., from [Google AI Studio](https://aistudio.google.com/apikey), Groq, OpenAI, Anthropic, or xAI) under **⚙ Settings**.
 
 3.  **📲 Install & Use AppCoder:**
     *   See the **[latest release page](https://github.com/ChristophGeske/AppCoder/releases)** for instructions.
@@ -30,43 +27,22 @@
 
 ## 💡 What is AppCoder?
 
-AppCoder transforms your plain English descriptions into working app code using advanced LLMs like **Google's Gemini 3.8 Flash** and **OpenAI's GPT-6 lineup**. 
+AppCoder transforms your plain English descriptions into working Android apps right on your phone using your favorite AI models (**Gemini, ChatGPT, Claude, Google AI Studio**, or **any other AI chat**—plus optional direct API access).
 
-Simply describe your app vision, and AppCoder handles the code generation.
+Simply describe your app idea, and AppCoder guides you through generating, building, fixing, and sharing the finished Android app.
 
 **Who is AppCoder for?**
-*   **Non-programmers:** Create apps without technical barriers.
-*   **Experienced Developers:** Rapidly prototype ideas. Export the generated code from your phone's device manager to your desktop to continue development with more professional tools. 
+- **Non-programmers:** Create working Android apps without technical barriers, and even export clean APKs to share with friends.
+- **Experienced Developers:** Rapidly prototype ideas on the go. Export the generated project from your phone to your desktop to continue development with desktop tools.
 
 **What is AppCoder able to do?**
 
-- Currently, the limiting factor determining how complex the app can be is the LLM running in the background and the inability of the current AppCoder version to observe the running app and use the logs to fix issues. Both limitations are being actively worked on.
-
-- AppCoder uses **Gemini 3.8 Flash** as the recommended default. This model is incredibly fast, completely free on the Google AI Studio tier, and one of the best choices for simple programming tasks. It can easily generate apps like a to-do list, tic-tac-toe, or even a Tetris game. You need free API key from Google AI Studio (https://aistudio.google.com/apikey). And for each of the flash models you have a few free API calls that reset after a few hours.
-
-- **Custom Model Input:** If you want to use a model that isn't in the dropdown list—like the more powerful **gemini-3.1-pro**, or even future models like **gemini-4** when they drop—you can simply select "Enter Custom Model ID..." and type the model name directly into the app!
-
-- A snake game is around the complexity that works well "zero-shot" (on the first try). More complex apps likely require you to build up the app step-by-step, one feature at a time.
-
-- You currently get a free Gemini API key with each Google account. I'm not sure how long Google can keep this up with other providers charging high prices for output tokens, but right now there is an incredibly generous free limit. **Keep an eye on the in-app Request Counter to see if you are hitting your free tier limits!**
-
-- You also have the option to choose **OpenAI models** (like GPT-6 Luna, Sol, and Astra) in the dropdown menu. While they might allow for highly capable reasoning, they are not free and require an active API billing account.
-
-- Generating a simple app like Snake takes only about 20 seconds.
-
-- In my testing, I saw good results with the 3.7 and 3.8 Gemini Flash models, the GPT-6 lineup and the gemini 3.1Pro are defenetly better but also costly. *Tip: You can also iterate on your app idea quickly using Claude/HTML in your browser first. Once you're done iterating on your app idea, you can paste that code into AppCoder's prompt to automatically convert it into an Android app.*
-
-- If the app is too complex, even the advanced LLMs will generate unusable code, fail to build, crash on install, or contain major bugs. To give you an example, I tried the following prompt with Gemini 2.5 Pro:
-
-> *"Create an app that shows me a list of the latest news from reddit using the r/science subreddit. The app should also contain a filter to filter out topics one doesn't like. The filter stores a list of words and when they appear in the title those news are not displayed. The app checks new entries when opened but keeps already loaded links in cache. Pressing the title of an article in the app loads the reddit article."*
-
-  Even with advanced models and many iterations passing back the error, the build failed. I therefore switched to a simpler prompt:
-
-> *"Create an app that shows me a list of the latest news from reddit using the r/science subreddit. Just list them on the main screen using the reddit api."*
-
-  With this, I only had to do 2 automatic iterations (where AppCoder passes build errors back to the LLM) to end up with a working app showing me the news in a list! From this state, you can slowly add features checking the results in a test-build-cycle. But The newer OpenAI or Gemini Models might be already so much better that this example would work without issus. So simply try out and see how it goes.
-
-- The very first build takes about 10 minutes to set up the Android environment. Follow-up builds typically take ~60 seconds on modern phones, from description to installation.
+- **AI Chat Mode (Recommended Default):** Instead of relying on rate-limited or timeout-prone free APIs, AppCoder works directly with your existing free or subscription chat apps (**Gemini, ChatGPT, Claude, AI Studio**, or **General / Any Chat**). It formats prompts automatically, hands off to your chat app, parses the reply, and builds the APK on-device.
+- **Direct API Mode (Optional):** Still supports direct API calls (Google Gemini, Groq, OpenAI, Anthropic, xAI) with free live model discovery (0 tokens), custom model IDs, and a daily request counter. *(Note: API mode is currently less tested across all providers, and free API tiers time out frequently—Chat Mode gives much better models and value for most users.)*
+- **Runtime Crash & Logcat Capture (Dev Bridge):** Dev builds include an optional floating **AI Fix** button and crash reporter that automatically captures runtime stack traces and Logcat logs back into AppCoder so the AI can fix crashes, not just compile errors.
+- **Share Clean APKs:** Once a version builds cleanly (`_v1`, `_v2`, …), you can export a friend-ready APK with Dev Bridge stripped out and send it directly via WhatsApp, Telegram, or Quick Share.
+- **Realistic Complexity:** A Snake or Tetris game is around the complexity that often works "zero-shot" (on the first try) with modern chat models. Larger apps work best when built step-by-step, adding one feature at a time and relying on automatic verified version snapshots (`_v1`, `_v2`, …) for safe rollbacks.
+- **Fast Iteration:** Generating code takes ~20–60 seconds depending on the model. *Tip: You can also iterate on a UI idea in Claude/ChatGPT first, then paste it into AppCoder to turn it into a native Android app.*
 
 ---
 
@@ -108,75 +84,73 @@ This might be interesting for you if you want to implement your own LLM API call
     *   **Gradle build fails in Android Studio:** Try running the build process again.
     *   **Build of the *generated app* (by AppCoder) on the phone fails (during its terminal run):** Uninstall the partially built app and restart the build process within AppCoder.
 
-## ⚙️ How AppCoder Works (The AI Pipeline)
 
-AppCoder uses a "Single-Shot" autonomous pipeline. Single-shot saves on API request calls, but possibly there are more token-efficient ways than dumping all the code into the LLM (for the first call it is fine since the base code is tiny anyway and easily fits in the context window of most models). Here is exactly what happens when you press **Generate**:
+## ⚙️ How AppCoder Works (The 4-Phase Pipeline)
+
+AppCoder guides you through four focused phases (**Project Hub → Describe → Paste AI Code → Fix Error**) and defaults to a **One-Shot** strategy (generating the whole app in one reply, with optional multi-batching in **⚙ Settings** for very large projects):
 
 ### 1. Context Gathering 📂
-- **New Apps:** AppCoder instantly creates a standard Android/Gradle skeleton project (SDK 21-34) on your phone.
-- **Existing Apps:** AppCoder scans your project directory, skipping heavy build folders and caching only your actual code files (`.kt`, `.xml`, `.gradle`).
+- **New Apps:** AppCoder creates a standard Android/Gradle Kotlin skeleton project (`compileSdk 34`, `minSdk 21`, `targetSdk 34`) on your phone.
+- **Existing Apps:** AppCoder scans your project directory, skipping build folders and bundling only your actual source files (`.kt`, `.xml`, `.gradle`).
 
-### 2. The AI Request 🧠
-Your prompt and all your project files are bundled into a single, massive context window and sent to the LLM.
-- **Dynamic Fallbacks:** If the selected model is overloaded (HTTP 503) or out of quota (HTTP 429), AppCoder automatically prompts you to downgrade to the next available model in the chain so you don't lose your progress.
-- **Strict Adherence:** The AI is strictly locked into a JSON Schema. It is not allowed to return conversational text—it must return exact file paths and complete code blocks.
+### 2. AI Code Generation 🧠
+- **Chat / Subscription Mode (Default):** AppCoder bundles your prompt, project files, and lightweight `===APPCODER_START===` file markers into your clipboard and hands off to your chosen chat app (or lets you paste into any chat). When you paste the reply back, guardrails catch wrong-field pastes or accidental prompt echoes before touching any files.
+- **Direct API Mode (Optional):** Sends the context directly using a strict JSON Schema, with automatic downgrade prompts on HTTP 429/503 errors.
 
-### 3. Code Application 💾
-AppCoder intercepts the JSON response, validates it, and writes the new/modified files directly to your phone's local storage.
+### 3. Code Application & On-Device Build 💾
+AppCoder parses the files (full writes, surgical patches, or deletions), writes them to local storage, optionally injects **Dev Bridge** for crash/Logcat capture, and hands the project to the local Gradle daemon.
 
-### 4. Auto-Build & The Auto-Fix Loop 🛠️
-Once the files are saved, AppCoder hands the project over to the local Gradle daemon to compile the APK.
-- **✅ If the build succeeds:** The app is installed on your phone.
-- **❌ If the build fails:** AppCoder enters the **Auto-Fix Loop**. It silently intercepts the raw Gradle compiler errors, sends them *back* to the LLM alongside your buggy code, and asks the AI to patch its own mistakes. (AppCoder will attempt this up to 3 times automatically).
+### 4. Install, Fix Loop & Clean Export 🛠️
+- **✅ If the build succeeds:** AppCoder saves a verified version snapshot (`_v1`, `_v2`, …) only when code actually changed, prompts to install the APK (even over other apps if overlay permission is enabled), and lets you export a clean **Shareable APK** (without Dev Bridge) for friends.
+- **❌ If the build fails or the app crashes at runtime:** Compiler errors or Dev Bridge crash logs are routed directly into the **Fix Error** phase so you can send a targeted fix prompt back into your existing AI chat thread (or run API Auto-Fix).
 
 ```text
-[ User Prompt ] + [ Project Files ] 
-        │
-        ▼
- 🌐 LLM Processing (Gemini / OpenAI / Claude)
-   (Auto-Downgrades on server non available - asks user to confirm)
-        │
-        ▼
-[ JSON Code Output ] 
-        │
-        ▼
-💾 Files Written to Phone Storage
-        │
-        ▼
-⚙️ Gradle Auto-Build
-        ├──❌ Build Fails ──▶ (Sends Compiler Errors to LLM) ──┐
-        │                                                      │
-        ▼                                                  [ Auto-Fix ]
-✅ Build Succeeds                                              │
-        │                                                      │
-        ▼                                                      ▼
- 📱 App Installed! ◀───────────────────────────────────────────┘
+[ Project Hub ] ──▶ [ Describe App / Changes ] + [ Project Files ]
+                              │
+             ┌────────────────┴────────────────┐
+             ▼                                 ▼
+   💬 AI Chat Mode (Default)          🌐 Direct API Mode
+   (Copy prompt → Chat App →          (JSON Schema + Auto-
+    Paste ===APPCODER_START===)        Downgrade on 429/503)
+             └────────────────┬────────────────┘
+                              ▼
+             💾 Files Written + Optional Dev Bridge
+                              │
+                              ▼
+                     ⚙️ Gradle On-Device Build
+               ┌──────────────┴──────────────┐
+               ▼                             ▼
+       ❌ Build / Runtime Error       ✅ Build Succeeds
+               │                             │
+               ▼                             ▼
+      [ Fix Error Phase ]            Save _vN Snapshot
+    (Thread Fix Prompt / API         ──▶ Install APK
+         Auto-Fix Loop)              ──▶ 📤 Export Clean APK
 ```
 
-### 🗺️ Where to find things in the code
+### 4. `### 🗺️ Where to find things in the code`
+*Why change:* The codebase was modularized into `dialogs/ai/`—for example, `AppCoderSettingsStore.kt` now owns settings (not `FileEditorViewModel.kt`), and `GeminiHelper.kt` was split into `AiModelCatalog.kt` and `AiPayloadHelper.kt`.
 
-All AppCoder-specific code lives in `core/app/src/main/java/com/itsaky/androidide/dialogs/`. The rest of the app is mostly original AndroidIDE code.
-
+**FIND** the existing table and **REPLACE WITH:**
+```markdown
 | I want to change... | Look at |
 |---|---|
-| The main AI screen (inputs, model dropdown, buttons) | `dialogs/FileEditorActivity.kt` and `res/layout/activity_file_editor.xml` |
-| Screen state and what happens on "Generate" | `FileEditorViewModel.kt`, `ViewModelFileEditorBridge.kt` |
-| The step-by-step AI flow (summarize, select, plan, write, summary, build-fix) and all prompts | `GeminiWorkflowCoordinator.kt` |
-| API calls, models, thinking settings, retries, JSON schemas, response parsing | `GeminiHelper.kt` |
-| Chat history sent to the model | `GeminiConversation.kt` |
-| Which project files are scanned, and how AI output is written to disk | `ProjectFileUtils.kt` |
-| Project creation from a template, version snapshots and branching | `ProjectOperationsHandler.kt` |
-| Auto-fix loop (retry after failed builds, attempt limit) | `AutoFixStateManager.kt` |
-| Workflow states shown in the UI | `AiWorkflowState.kt` |
-| Foreground service while the AI works | `services/AiForegroundService`, `AiServiceManager.kt` |
-| Entry from the home screen to the AI editor | `activities/MainActivity.kt` (`buttonLaunchAiEditor`) |
-| UI texts and button labels | `res/values/strings.xml` |
-| What happens after a build succeeds or fails (snapshots, auto-fix trigger) | `handlers/EditorBuildEventListener.kt`, then `activities/editor/EditorHandlerActivity.kt` |
-| The contract between the AI workflow and the UI | `dialogs/ViewModelFileEditorBridge.kt` |
-| Where the API key and selected model are saved | `FileEditorViewModel.kt` (`SharedPreferences "GeminiPrefs_AppCoder_VM"`) |
-| HTTP/JSON libraries | `core/app/build.gradle.kts` (OkHttp 4.10.0; JSON is Android’s `org.json`) |
-
-*Troubleshooting: if Gradle fails with `Unsupported class file major version 69`, Gradle is running on JDK 25. Set the Gradle JDK to 21 in Android Studio (Settings → Build Tools → Gradle) and check `JAVA_HOME`.*
+| Main 4-phase AI screen & theme | `dialogs/FileEditorActivity.kt`, `res/layout/activity_file_editor.xml`, `res/values/colors_appcoder.xml`, `res/values/styles_appcoder.xml` |
+| 4-phase UI controllers (Project Hub, Browser/Chat flow, Phase switching, Intents, Scroll) | `dialogs/ai/FileEditorProjectController.kt`, `FileEditorBrowserFlowController.kt`, `FileEditorSpotlightHelper.kt`, `FileEditorIntentHandler.kt`, `FileEditorScrollController.kt` |
+| Chat / Subscription Mode prompts, `===APPCODER_START===` parser & guardrails | `dialogs/ai/BrowserAiBridge.kt` |
+| Model Picker sheet, Settings dialog, Onboarding & Hint popups | `dialogs/ai/ModelPickerSheet.kt`, `AiAdvancedSettingsDialog.kt`, `AiOnboardingDialog.kt`, `AppCoderHintDialog.kt` |
+| Persistent settings, per-version drafts, batch state & cached live models | `dialogs/ai/AppCoderSettingsStore.kt` (`SharedPreferences "GeminiPrefs_AppCoder_VM"`) |
+| Clean shareable APK export (strips Dev Bridge & shares via Android Sharesheet) | `dialogs/ai/ApkShareHelper.kt` |
+| Screen state, browser apply pipeline & ViewModel bridge | `dialogs/FileEditorViewModel.kt`, `dialogs/ViewModelFileEditorBridge.kt` |
+| API workflow coordinator & prompts | `dialogs/GeminiWorkflowCoordinator.kt` |
+| API HTTP client, live free model discovery & JSON schemas/parsers | `dialogs/GeminiHelper.kt`, `dialogs/ai/AiModelCatalog.kt`, `dialogs/ai/AiPayloadHelper.kt` |
+| File scanning, writing, patching & Dev Bridge injection | `dialogs/ProjectFileUtils.kt` |
+| Project creation from template, version snapshots & rollback | `dialogs/ProjectOperationsHandler.kt` |
+| Auto-fix loop (API retry limit & state) | `dialogs/AutoFixStateManager.kt` |
+| Build results, dirty-snapshot tracking, background install & Build Failed dialog | `handlers/EditorBuildEventListener.kt`, `activities/editor/EditorHandlerActivity.kt` |
+| Entry from home screen & external-chat return handling | `activities/MainActivity.kt` |
+| HTTP/JSON libraries | `core/app/build.gradle.kts` (OkHttp 4.10.0; Android `org.json`) |
+```
 
 ---
 
@@ -187,7 +161,6 @@ This section outlines a roadmap of potential improvements and features for AppCo
 **🧠 Core Intelligence & Context**
 - **Persistent Conversation History:** Store generation history within project files so the AI remembers all previous changes, errors, and fixes, even after the app is reloaded.
 - **Prompt Caching:** Implement context caching to avoid reloading and re-analyzing unchanged code, significantly reducing costs and generation time.
-- **Session Recovery:** Automatically restore the full conversation context when a user returns to a project, ensuring a seamless workflow.
 
 **🤖 Advanced Generation Strategies**
 - **Multi-Model Routing:** Employ a "small-model-first" strategy for initial drafts and simple tasks, intelligently routing complex problems or reviews to more powerful, larger models. (Partly realized already)
@@ -198,7 +171,6 @@ This section outlines a roadmap of potential improvements and features for AppCo
 - **Backward Code Generation:** Plan the user's entire app architecture and skeleton first, then generate individual components in parallel using multiple LLMs for a potentially faster end-to-end process.
 
 **🔧 Error Handling & Quality Assurance**
-- **Live Logcat Integration:** Gain access to the running app's logs (Logcat) and crash reports to provide the AI with critical debugging information, moving beyond just build errors.
 - **Test-Driven Development (TDD):** Automatically generate and run unit tests for logic and UI tests for user interactions before each build to catch regressions and validate functionality.
 - **Security & Vulnerability Scanning:** Check for common security flaws like hardcoded credentials, insecure network requests, or data exposure, and suggest fixes.
 - **Performance Profiling:** Automatically measure the generated app's memory usage, battery drain, and startup time, allowing the AI to suggest optimizations.
@@ -208,7 +180,6 @@ This section outlines a roadmap of potential improvements and features for AppCo
 - **Interactive Chat & Brainstorming Mode:** Allow users to have a conversation with the AI to brainstorm and refine their app idea before committing to a full build.
 - **Visual Prototyping:** Integrate an image model to generate mockups or a logo based on the app description, letting the user approve the visual design before code generation begins. Draw-a-UI allows users to sketch a simple wireframe of their app's interface, which a vision model then translates into a layout and functional components.
 - **Voice Input:** Enable speech-to-text for describing the app and dictating modifications for a hands-free experience.
-- **Adaptive UI:** Address UI issues like the code view jumping on input, and add features like collapsible code blocks, a full-screen mode, and smarter layout management.
 - **Localization & Accessibility:** Build apps with internationalization (multi-language support) from the start and automatically check for accessibility issues.
 - **Live Preview Environment:** Instead of waiting for a full build, generate a web-based preview of the app that updates in near real-time as the user modifies their description.
 
@@ -233,7 +204,8 @@ This section outlines a roadmap of potential improvements and features for AppCo
 - **Agent Architecture Benchmarking:** Empirically compare different agentic approaches against monolithic generation for app creation tasks.
 - **Cost-Benefit Analysis:** Determine if multi-step, cheap-model-first strategies are ultimately more economical and faster than using a single, powerful model from the start.
 - **Autonomous Improvement Agent:** Design an agent that can autonomously scan GitHub, research papers, and app store trends to discover and implement better coding patterns and features into the AppCoder system itself.
-- 
+
+
 ## 📜 License
 
 ```text
