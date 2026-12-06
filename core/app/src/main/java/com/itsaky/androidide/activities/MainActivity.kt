@@ -273,6 +273,22 @@ class MainActivity : EdgeToEdgeIDEActivity() {
         return projectsDir.absolutePath
     }
 
+    override fun onResume() {
+        super.onResume()
+        val settings = com.itsaky.androidide.dialogs.ai.AppCoderSettingsStore(this)
+        val pendingApp = settings.consumePendingExternalChatReturnApp()
+        if (!pendingApp.isNullOrBlank()) {
+            val intent = com.itsaky.androidide.dialogs.FileEditorActivity.newIntent(
+                this,
+                com.itsaky.androidide.utils.Environment.PROJECTS_DIR.absolutePath
+            ).apply {
+                putExtra(com.itsaky.androidide.dialogs.FileEditorActivity.EXTRA_PREFILL_APP_NAME, pendingApp)
+                putExtra(com.itsaky.androidide.dialogs.FileEditorActivity.EXTRA_FOCUS_PASTE_STEP, true)
+            }
+            startActivity(intent)
+        }
+    }
+
     private fun launchFileEditorActivity() {
         if (!checkAndRequestStoragePermission()) return
         launchFileEditorActivityInternal(null)

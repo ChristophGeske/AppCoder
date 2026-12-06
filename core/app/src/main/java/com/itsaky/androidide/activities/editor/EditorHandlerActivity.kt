@@ -87,6 +87,10 @@ open class EditorHandlerActivity : ProjectHandlerActivity(), IEditorHandler {
   private var shouldAutoBuildOnInit = false
   private var hasTriggeredInitialAutoBuild = false
   private var pendingInstallAfterAutoBuild = false
+  private var pendingApkToInstall: File? = null
+
+  @Volatile
+  private var wasBuildCancelledByUser = false
   var isExportingShareableApk: Boolean = false
     private set
   private var exportShareableVersionKey: String? = null
@@ -110,6 +114,9 @@ open class EditorHandlerActivity : ProjectHandlerActivity(), IEditorHandler {
     const val EXTRA_EXPORT_SHAREABLE_APK = "com.itsaky.androidide.EXPORT_SHAREABLE_APK"
     const val EXTRA_EXPORT_VERSION_KEY = "com.itsaky.androidide.EXPORT_VERSION_KEY"
     const val EXTRA_EXPORT_APP_NAME = "com.itsaky.androidide.EXPORT_APP_NAME"
+    const val EXTRA_INSTALL_PENDING_APK = "com.itsaky.androidide.INSTALL_PENDING_APK"
+    private const val BUILD_READY_CHANNEL_ID = "appcoder_build_ready_install"
+    private const val BUILD_READY_NOTIFICATION_ID = 4401
 
     private const val EXTRA_REQUEST_AI_EDITOR = "com.itsaky.androidide.REQUEST_AI_EDITOR"
     private const val EXTRA_AI_PROJECTS_ROOT_OVERRIDE = "com.itsaky.androidide.AI_PROJECTS_ROOT_OVERRIDE"
@@ -300,6 +307,10 @@ open class EditorHandlerActivity : ProjectHandlerActivity(), IEditorHandler {
     }
 
     content.btnBuildAndRunLabeled.setOnClickListener {
+      wasBuildCancelledByUser = false
+      pendingInstallAfterAutoBuild = true
+      pendingApkToInstall = null
+      cancelBuildReadyInstallNotification()
       updateBuildButtonsVisualState(true)
       editorBottomSheet?.state = BottomSheetBehavior.STATE_EXPANDED
       initiateAutoQuickRun()
@@ -454,12 +465,16 @@ open class EditorHandlerActivity : ProjectHandlerActivity(), IEditorHandler {
   }
 
   private fun requestCancelCurrentBuild() {
+    shouldAutoBuildOnInit = false
+    pendingInstallAfterAutoBuild = false
+    isExportingShareableApk = false
     AutoFixStateManager.disableAutoFixMode()
     updateAutoFixModeIndicator()
     try {
       val buildService = com.itsaky.androidide.lookup.Lookup.getDefault()
         .lookup(com.itsaky.androidide.projects.builder.BuildService.KEY_BUILD_SERVICE)
       if (buildService != null && buildService.isBuildInProgress) {
+        wasBuildCancelledByUser = true
         buildService.cancelCurrentBuild()
         Toast.makeText(this, "Stopping build...", Toast.LENGTH_SHORT).show()
       } else {
@@ -598,6 +613,15 @@ open class EditorHandlerActivity : ProjectHandlerActivity(), IEditorHandler {
     super.onResume()
     isOpenedFilesSaved.set(false)
     updateAutoFixModeIndicator()
+
+    val queuedApk = pendingApkToInstall
+    if (queuedApk != null) {
+      pendingApkToInstall = null
+      cancelBuildReadyInstallNotification()
+      if (queuedApk.exists()) {
+        installApk(queuedApk)
+      }
+    }
   }
 
   override fun onStart() {
@@ -616,8 +640,32 @@ open class EditorHandlerActivity : ProjectHandlerActivity(), IEditorHandler {
     }
   }
 
+  private fun isCancelledBuildOutput(capturedLog: String): Boolean {
+    if (capturedLog.isBlank()) return false
+    return capturedLog.contains("BuildCancelledException", ignoreCase = true) ||
+            capturedLog.contains("Build cancelled", ignoreCase = true) ||
+            capturedLog.contains("Build canceled", ignoreCase = true) ||
+            capturedLog.contains("The build was cancelled", ignoreCase = true) ||
+            capturedLog.contains("Execution cancelled", ignoreCase = true) ||
+            capturedLog.contains("OperationCanceledException", ignoreCase = true)
+  }
+
   fun handleBuildFailed(tasks: List<String?>) {
     val capturedLog = getCompleteCapturedBuildOutput()
+    if (wasBuildCancelledByUser || isCancelledBuildOutput(capturedLog)) {
+      wasBuildCancelledByUser = false
+      pendingInstallAfterAutoBuild = false
+      shouldAutoBuildOnInit = false
+      isExportingShareableApk = false
+      AutoFixStateManager.disableAutoFixMode()
+      updateAutoFixModeIndicator()
+      updateBuildButtonsVisualState(false)
+      runOnUiThread {
+        Toast.makeText(this, "Build cancelled.", Toast.LENGTH_SHORT).show()
+      }
+      return
+    }
+
     val projectManager = ProjectManagerImpl.getInstance()
     val currentProjectFile: File? = try { projectManager.projectDir } catch (_: IllegalStateException) { null }
     val currentProjectName: String? = currentProjectFile?.name?.substringBeforeLast("_v")
@@ -893,21 +941,107 @@ open class EditorHandlerActivity : ProjectHandlerActivity(), IEditorHandler {
     if (wasAssemblyTask && (AutoFixStateManager.isAutoFixModeGloballyActive || shouldAutoBuildOnInit || pendingInstallAfterAutoBuild)) {
       shouldAutoBuildOnInit = false
       pendingInstallAfterAutoBuild = false
-      Toast.makeText(this, "Build successful! Installing app...", Toast.LENGTH_LONG).show()
 
       lifecycleScope.launch {
         val apkFile = findApk()
-        if (apkFile != null) {
-          installApk(apkFile)
-          AutoFixStateManager.disableAutoFixMode()
-          updateAutoFixModeIndicator()
-        } else {
+        AutoFixStateManager.disableAutoFixMode()
+        updateAutoFixModeIndicator()
+
+        if (apkFile == null) {
           Toast.makeText(this@EditorHandlerActivity, "Build OK, but couldn't find APK to install.", Toast.LENGTH_LONG).show()
-          AutoFixStateManager.disableAutoFixMode()
-          updateAutoFixModeIndicator()
+          return@launch
+        }
+
+        val isInForeground = lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
+        if (isInForeground) {
+          pendingApkToInstall = null
+          cancelBuildReadyInstallNotification()
+          Toast.makeText(this@EditorHandlerActivity, "Build successful! Installing app...", Toast.LENGTH_SHORT).show()
+          installApk(apkFile)
+          return@launch
+        }
+
+        // AppCoder läuft im Hintergrund:
+        val canPopOverOtherApps = android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q ||
+                android.provider.Settings.canDrawOverlays(this@EditorHandlerActivity)
+
+        if (canPopOverOtherApps) {
+          // Mit Overlay-Freigabe erlaubt Android den sofortigen Start des Installers über anderen Apps
+          pendingApkToInstall = null
+          showBuildReadyInstallNotification(apkFile, alreadyTriggeredOverlay = true)
+          try {
+            installApk(apkFile)
+          } catch (_: Throwable) {
+            pendingApkToInstall = apkFile
+          }
+        } else {
+          // Ohne Overlay-Freigabe: Heads-Up-Banner anzeigen & APK für onResume() vormerken (kein 2. Build nötig)
+          pendingApkToInstall = apkFile
+          showBuildReadyInstallNotification(apkFile, alreadyTriggeredOverlay = false)
         }
       }
     }
+  }
+
+  private fun showBuildReadyInstallNotification(apkFile: File, alreadyTriggeredOverlay: Boolean) {
+    try {
+      val nm = getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+      if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+        val channel = android.app.NotificationChannel(
+          BUILD_READY_CHANNEL_ID,
+          "AppCoder Build Ready",
+          android.app.NotificationManager.IMPORTANCE_HIGH
+        ).apply {
+          description = "Shows an instant install popup when a background build finishes."
+          enableVibration(true)
+        }
+        nm.createNotificationChannel(channel)
+      }
+
+      val appLabel = try {
+        ProjectManagerImpl.getInstance().projectDir.name.substringBeforeLast("_v")
+      } catch (_: Throwable) {
+        apkFile.nameWithoutExtension
+      }
+
+      val tapIntent = Intent(this, this::class.java).apply {
+        putExtra(EXTRA_INSTALL_PENDING_APK, true)
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+      }
+      val pendingIntent = android.app.PendingIntent.getActivity(
+        this,
+        BUILD_READY_NOTIFICATION_ID,
+        tapIntent,
+        android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
+      )
+
+      val contentText = if (alreadyTriggeredOverlay) {
+        "Installationsfenster geöffnet — hier tippen, falls es geschlossen wurde."
+      } else {
+        "Build fertig! Tippen zum sofortigen Installieren (kein neuer Build nötig)."
+      }
+
+      val notification = androidx.core.app.NotificationCompat.Builder(this, BUILD_READY_CHANNEL_ID)
+        .setSmallIcon(R.mipmap.ic_launcher)
+        .setContentTitle("✅ $appLabel bereit zum Installieren")
+        .setContentText(contentText)
+        .setPriority(androidx.core.app.NotificationCompat.PRIORITY_HIGH)
+        .setCategory(androidx.core.app.NotificationCompat.CATEGORY_STATUS)
+        .setAutoCancel(true)
+        .setContentIntent(pendingIntent)
+        .build()
+
+      nm.notify(BUILD_READY_NOTIFICATION_ID, notification)
+    } catch (e: Throwable) {
+      Log.w(TAG, "Could not show build-ready notification: ${e.message}")
+    }
+  }
+
+  private fun cancelBuildReadyInstallNotification() {
+    try {
+      val nm = getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+      nm.cancel(BUILD_READY_NOTIFICATION_ID)
+    } catch (_: Throwable) {}
   }
 
   /**
@@ -1393,6 +1527,13 @@ open class EditorHandlerActivity : ProjectHandlerActivity(), IEditorHandler {
     val modified = editorView.isModified
     if (!editorView.save()) return false
 
+    if (modified) {
+      try {
+        val currentDir = ProjectManagerImpl.getInstance().projectDir
+        File(currentDir, ".appcoder_needs_snapshot").writeText("manual")
+      } catch (_: Throwable) {}
+    }
+
     val isGradle = fileName.endsWith(".gradle", ignoreCase = true) || fileName.endsWith(".gradle.kts", ignoreCase = true)
     val isXml: Boolean = fileName.endsWith(".xml", ignoreCase = true)
     if (modified && isGradle) result.gradleSaved = true
@@ -1610,6 +1751,7 @@ open class EditorHandlerActivity : ProjectHandlerActivity(), IEditorHandler {
   }
 
   fun clearCapturedBuildLog() {
+    wasBuildCancelledByUser = false
     buildLogBuilder.clear()
   }
 

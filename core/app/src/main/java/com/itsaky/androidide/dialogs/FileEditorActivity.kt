@@ -45,6 +45,7 @@ class FileEditorActivity : AppCompatActivity() {
         private const val DEBUG_TAG = "AutoFixDebug"
         const val TAG_ACTIVITY = "FileEditorActivity"
         private const val STATE_SECTION = "state_section"
+        private const val STATE_SPOTLIGHT_STEP = "state_spotlight_step"
         private const val MENU_SETTINGS_ID = 9001
         private const val MENU_ONBOARDING_ID = 9002
 
@@ -157,6 +158,10 @@ class FileEditorActivity : AppCompatActivity() {
             }
         }
 
+        savedInstanceState?.getString(STATE_SPOTLIGHT_STEP)
+            ?.let { name -> runCatching { SpotlightStep.valueOf(name) }.getOrNull() }
+            ?.let { savedStep -> spotlight.apply(savedStep, autoScroll = false) }
+
         savedInstanceState?.getInt(STATE_SECTION, SECTION_SETUP)
             ?.takeIf { it != SECTION_SETUP }
             ?.let { scrollController.selectSection(it) }
@@ -171,6 +176,9 @@ class FileEditorActivity : AppCompatActivity() {
                 if (scrollController.selectedTabPosition != SECTION_SETUP) {
                     scrollController.selectSection(SECTION_SETUP)
                     return
+                }
+                if (spotlight.currentStep == SpotlightStep.PASTE_OUTPUT) {
+                    settings.clearExternalChatHandoff(projectController.activeAppKey, projectController.activeVersionKey)
                 }
                 if (spotlight.navigateBack()) {
                     return
@@ -189,6 +197,7 @@ class FileEditorActivity : AppCompatActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putInt(STATE_SECTION, scrollController.selectedTabPosition)
+        outState.putString(STATE_SPOTLIGHT_STEP, spotlight.currentStep.name)
     }
 
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
@@ -211,14 +220,28 @@ class FileEditorActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        projectController.refreshExistingProjectsDropdown()
+        // Consume one-shot external-chat return token since FileEditorActivity is now in front
+        settings.consumePendingExternalChatReturnApp()
+
+        val wasOnPaste = spotlight.currentStep == SpotlightStep.PASTE_OUTPUT
         val appKey = projectController.activeAppKey
+        val activeVer = projectController.activeVersionKey
+        val awaitingPaste = appKey.isNotBlank() && (
+                settings.isAwaitingCodePaste(appKey, activeVer) ||
+                        settings.isAwaitingErrorFix(appKey, activeVer)
+                )
+
+        projectController.refreshExistingProjectsDropdown()
+
         if (appKey.isNotBlank()) {
             viewModel.onProjectNameSelected(appKey)
-            if (settings.hasTempFailedVersion(appKey)) {
-                // Only auto-jump to FIX_ERROR if this failure is new; if already working on the
-                // failed version (e.g., returning from ChatGPT to paste the fix), keep current phase.
-                val alreadyOnTempFailed = projectController.activeVersionKey == VERSION_TEMP_FAILED
+            if (wasOnPaste || awaitingPaste || projectController.isInModificationDraftMode) {
+                viewModel.loadBatchStateFor(appKey, activeVer)
+                if (wasOnPaste || awaitingPaste) {
+                    spotlight.apply(SpotlightStep.PASTE_OUTPUT, autoScroll = false)
+                }
+            } else if (settings.hasTempFailedVersion(appKey)) {
+                val alreadyOnTempFailed = activeVer == VERSION_TEMP_FAILED
                 if (!alreadyOnTempFailed) {
                     projectController.setDraftState(inDraft = false, baseKey = null)
                     projectController.loadVersionSlot(
@@ -231,7 +254,7 @@ class FileEditorActivity : AppCompatActivity() {
                     viewModel.loadBatchStateFor(appKey, VERSION_TEMP_FAILED)
                 }
             } else {
-                viewModel.loadBatchStateFor(appKey, projectController.activeVersionKey)
+                viewModel.loadBatchStateFor(appKey, activeVer)
             }
         }
     }
@@ -412,7 +435,12 @@ class FileEditorActivity : AppCompatActivity() {
 
     private fun setupActivityListeners() {
         btnDismissInstructionBanner.setOnClickListener { hideInstructionBanner() }
-        btnPhaseBack.setOnClickListener { spotlight.navigateBack() }
+        btnPhaseBack.setOnClickListener {
+            if (spotlight.currentStep == SpotlightStep.PASTE_OUTPUT) {
+                settings.clearExternalChatHandoff(projectController.activeAppKey, projectController.activeVersionKey)
+            }
+            spotlight.navigateBack()
+        }
 
         btnHubOpenBuildMenu.setOnClickListener {
             val appName = projectController.getResolvedAppName()

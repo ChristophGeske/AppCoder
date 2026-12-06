@@ -321,6 +321,29 @@ object AiAdvancedSettingsDialog {
         }
         root.addView(cbDevBuild)
 
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
+            val hasOverlay = android.provider.Settings.canDrawOverlays(context)
+            val btnOverlayPerm = Button(context).apply {
+                text = if (hasOverlay) {
+                    "✓ Hintergrund-Install-Popup erlaubt (Über anderen Apps)"
+                } else {
+                    "Erlauben: Install-Popup über anderen Apps anzeigen"
+                }
+            }
+            btnOverlayPerm.setOnClickListener {
+                try {
+                    val intent = android.content.Intent(
+                        android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        android.net.Uri.parse("package:${context.packageName}")
+                    ).apply { addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK) }
+                    context.startActivity(intent)
+                } catch (_: Exception) {
+                    Toast.makeText(context, "Bitte in den Android-App-Einstellungen 'Über anderen Apps einblenden' aktivieren.", Toast.LENGTH_LONG).show()
+                }
+            }
+            root.addView(btnOverlayPerm)
+        }
+
         // 3b. Contextual Hint Popups
         root.addView(sectionHeader("HELP & HINT POPUPS"))
 

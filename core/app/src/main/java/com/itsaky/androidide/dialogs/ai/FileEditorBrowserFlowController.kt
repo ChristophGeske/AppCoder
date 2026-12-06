@@ -324,14 +324,16 @@ class FileEditorBrowserFlowController(
             val provider = settings.browserProvider
             viewModel.buildBrowserPromptAsync(appName, proj.activeVersionKey, description, errorContext = null) { prompt ->
                 val launchAndJump = {
+                    // Status vor dem App-Wechsel dauerhaft speichern (inkl. Modifikations-Entwurf)
+                    settings.markExternalChatHandoff(appName, proj.activeVersionKey)
+                    spotlightProvider().apply(SpotlightStep.PASTE_OUTPUT)
+
                     val resumed = BrowserAiBridge.copyPromptAndOpenBrowser(
                         context = activity,
                         provider = provider,
                         promptText = prompt,
                         preferExistingThread = proj.activeVersionKey == VERSION_TEMP_FAILED
                     )
-                    // Auto-jump straight to Phase 2 (Paste Code) so the user lands right where the AI answer goes!
-                    spotlightProvider().apply(SpotlightStep.PASTE_OUTPUT)
                     val msg = when {
                         provider.isCopyOnly ->
                             "Prompt copied! Paste it into any AI chat you want, copy the ===APPCODER_START=== reply, and tap Paste below."
@@ -616,6 +618,7 @@ class FileEditorBrowserFlowController(
                     )
                 } else {
                     settings.setAwaitingErrorFix(appName, versionKey, false)
+                    settings.clearExternalChatHandoff(appName, versionKey)
                     settings.setVersionPastedResponse(appName, versionKey, raw)
                     updatePasteErrorFixUi()
                     onHideBanner()

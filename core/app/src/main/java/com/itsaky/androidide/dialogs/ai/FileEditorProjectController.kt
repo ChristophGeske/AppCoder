@@ -410,19 +410,26 @@ class FileEditorProjectController(
             setProgrammaticSync(false)
 
             val chosenKey = options[idx].key
-            if (!isInModificationDraftMode) {
-                if (chosenKey == activeVersionKey) {
-                    updateModificationBannerAndHints()
-                    onRefreshActionState()
-                } else {
-                    loadVersionSlot(activeAppKey, chosenKey)
-                }
-            } else {
+            val stayingOnPaste = spotlightProvider().currentStep == SpotlightStep.PASTE_OUTPUT ||
+                    settings.isAwaitingCodePaste(activeAppKey, activeVersionKey) ||
+                    settings.isAwaitingErrorFix(activeAppKey, activeVersionKey)
+
+            if (isInModificationDraftMode || stayingOnPaste) {
                 updateModificationBannerAndHints()
+                onRefreshActionState()
+            } else if (chosenKey == activeVersionKey) {
+                updateModificationBannerAndHints()
+                onRefreshActionState()
+            } else {
+                loadVersionSlot(activeAppKey, chosenKey)
             }
         } else {
             setProgrammaticSync(false)
-            if (!isInModificationDraftMode) {
+            val stayingOnPaste = spotlightProvider().currentStep == SpotlightStep.PASTE_OUTPUT ||
+                    settings.isAwaitingCodePaste(activeAppKey, activeVersionKey) ||
+                    settings.isAwaitingErrorFix(activeAppKey, activeVersionKey)
+
+            if (!isInModificationDraftMode && !stayingOnPaste) {
                 if (activeVersionKey == VERSION_DRAFT) {
                     updateModificationBannerAndHints()
                     onRefreshActionState()
@@ -471,8 +478,10 @@ class FileEditorProjectController(
         updateModificationBannerAndHints()
 
         val hasError = state.errorText.isNotBlank()
+        val awaitingPaste = settings.isAwaitingCodePaste(activeAppKey, activeVersionKey) ||
+                settings.isAwaitingErrorFix(activeAppKey, activeVersionKey)
         val step = preferredSpotlight ?: when {
-            hasPendingBatch -> SpotlightStep.PASTE_OUTPUT
+            hasPendingBatch || awaitingPaste -> SpotlightStep.PASTE_OUTPUT
             hasError && versionKey == VERSION_TEMP_FAILED -> SpotlightStep.FIX_ERROR
             isInModificationDraftMode -> SpotlightStep.WRITE_PROMPT
             else -> SpotlightStep.PROJECT_HUB
@@ -527,6 +536,7 @@ class FileEditorProjectController(
         val returnVersion = draftBaseVersionKey
             ?: currentVersionOptions.firstOrNull()?.key
             ?: VERSION_DRAFT
+        settings.clearExternalChatHandoff(activeAppKey, VERSION_DRAFT)
         isInModificationDraftMode = false
         draftBaseVersionKey = null
         settings.setDraftBaseVersion(activeAppKey, null)

@@ -144,6 +144,9 @@ class AppCoderSettingsStore(context: Context) {
         private const val PREFIX_ERROR = "ac_verr_"
         private const val PREFIX_PREV_PASTE = "ac_prev_paste_"
         private const val PREFIX_AWAITING_FIX = "ac_awaiting_fix_"
+        private const val PREFIX_AWAITING_PASTE = "ac_awaiting_paste_"
+        private const val KEY_PENDING_EXT_RETURN_APP = "ac_pending_ext_return_app"
+        private const val KEY_PENDING_EXT_RETURN_TIME = "ac_pending_ext_return_time"
         private const val PREFIX_BATCH = "ac_vbatch_"
         private const val PREFIX_HAS_TEMP_FAILED = "ac_has_temp_failed_"
         private const val PREFIX_LAST_VERSION = "ac_last_ver_"
@@ -227,6 +230,7 @@ class AppCoderSettingsStore(context: Context) {
                 key.startsWith("${PREFIX_ERROR}${oldSlug}__") -> key.replaceFirst("${PREFIX_ERROR}${oldSlug}__", "${PREFIX_ERROR}${newSlug}__")
                 key.startsWith("${PREFIX_PREV_PASTE}${oldSlug}__") -> key.replaceFirst("${PREFIX_PREV_PASTE}${oldSlug}__", "${PREFIX_PREV_PASTE}${newSlug}__")
                 key.startsWith("${PREFIX_AWAITING_FIX}${oldSlug}__") -> key.replaceFirst("${PREFIX_AWAITING_FIX}${oldSlug}__", "${PREFIX_AWAITING_FIX}${newSlug}__")
+                key.startsWith("${PREFIX_AWAITING_PASTE}${oldSlug}__") -> key.replaceFirst("${PREFIX_AWAITING_PASTE}${oldSlug}__", "${PREFIX_AWAITING_PASTE}${newSlug}__")
                 key.startsWith("${PREFIX_BATCH}${oldSlug}__") -> key.replaceFirst("${PREFIX_BATCH}${oldSlug}__", "${PREFIX_BATCH}${newSlug}__")
                 key == "${PREFIX_HAS_TEMP_FAILED}$oldSlug" -> "${PREFIX_HAS_TEMP_FAILED}$newSlug"
                 key == "${PREFIX_LAST_VERSION}$oldSlug" -> "${PREFIX_LAST_VERSION}$newSlug"
@@ -305,6 +309,51 @@ class AppCoderSettingsStore(context: Context) {
         }
         setVersionPastedResponse(appName, versionKey, "")
         setAwaitingErrorFix(appName, versionKey, true)
+        markExternalChatHandoff(appName, versionKey)
+    }
+
+    fun isAwaitingCodePaste(appName: String, versionKey: String): Boolean =
+        prefs.getBoolean("$PREFIX_AWAITING_PASTE${slotKey(appName, versionKey)}", false)
+
+    fun setAwaitingCodePaste(appName: String, versionKey: String, awaiting: Boolean) {
+        prefs.edit().putBoolean("$PREFIX_AWAITING_PASTE${slotKey(appName, versionKey)}", awaiting).apply()
+    }
+
+    /**
+     * Merkt sich, dass der Nutzer gerade einen Prompt an eine externe KI (Gemini/ChatGPT/Claude)
+     * kopiert hat, damit AppCoder beim Zurückwechseln garantiert auf der Paste-Seite landet.
+     */
+    fun markExternalChatHandoff(appName: String, versionKey: String) {
+        val k = slotKey(appName, versionKey)
+        prefs.edit()
+            .putBoolean("$PREFIX_AWAITING_PASTE$k", true)
+            .putString(KEY_PENDING_EXT_RETURN_APP, appName.trim())
+            .putLong(KEY_PENDING_EXT_RETURN_TIME, System.currentTimeMillis())
+            .apply()
+    }
+
+    fun clearExternalChatHandoff(appName: String, versionKey: String) {
+        val k = slotKey(appName, versionKey)
+        prefs.edit()
+            .remove("$PREFIX_AWAITING_PASTE$k")
+            .remove(KEY_PENDING_EXT_RETURN_APP)
+            .remove(KEY_PENDING_EXT_RETURN_TIME)
+            .apply()
+    }
+
+    /**
+     * Einmaliger Abruf für MainActivity: falls Android den Prozess im Hintergrund beendet hat
+     * und der Nutzer über das App-Icon zurückkehrt, wird direkt wieder zur Paste-Seite gesprungen.
+     */
+    fun consumePendingExternalChatReturnApp(maxAgeMs: Long = 20 * 60 * 1000L): String? {
+        val app = prefs.getString(KEY_PENDING_EXT_RETURN_APP, null)?.trim()
+        val ts = prefs.getLong(KEY_PENDING_EXT_RETURN_TIME, 0L)
+        prefs.edit()
+            .remove(KEY_PENDING_EXT_RETURN_APP)
+            .remove(KEY_PENDING_EXT_RETURN_TIME)
+            .apply()
+        if (app.isNullOrBlank()) return null
+        return if (System.currentTimeMillis() - ts <= maxAgeMs) app else null
     }
 
     fun getBatchState(appName: String, versionKey: String): PersistedBatchState? {
@@ -373,6 +422,7 @@ class AppCoderSettingsStore(context: Context) {
             .remove("$PREFIX_ERROR$k")
             .remove("$PREFIX_PREV_PASTE$k")
             .remove("$PREFIX_AWAITING_FIX$k")
+            .remove("$PREFIX_AWAITING_PASTE$k")
             .remove("$PREFIX_BATCH$k")
             .apply()
     }
@@ -489,6 +539,11 @@ class AppCoderSettingsStore(context: Context) {
             .remove("$PREFIX_ERROR$failedKey")
             .remove("$PREFIX_PREV_PASTE$failedKey")
             .remove("$PREFIX_AWAITING_FIX$failedKey")
+            .remove("$PREFIX_AWAITING_PASTE$targetKey")
+            .remove("$PREFIX_AWAITING_PASTE$draftKey")
+            .remove("$PREFIX_AWAITING_PASTE$failedKey")
+            .remove(KEY_PENDING_EXT_RETURN_APP)
+            .remove(KEY_PENDING_EXT_RETURN_TIME)
             .remove("$PREFIX_BATCH$failedKey")
             .apply()
     }
