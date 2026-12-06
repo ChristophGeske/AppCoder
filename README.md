@@ -67,6 +67,14 @@ The focus of the AppCoder project is to target these non-programmers. Coding dir
 ### Phone-First Projects (Build Directly on Your Phone)
 
 #### Open-Source
+*It's awesome to see a growing open-source community exploring how to build apps directly on mobile devices. Each of these projects takes a clever, distinct approach worth checking out:*
+
+- **[iappyxOS](https://github.com/iappyx/iappyxOS)** — A open-source (MIT-licensed - very nice) on-device Android app builder that independently arrived at the same conclusion as AppCoder: making copy-paste with any AI chat (Claude, ChatGPT, Gemini) the default. Instead of compiling full native Kotlin/Gradle projects, it takes a clever approach—injecting AI-generated HTML/JS into a pre-built WebView shell APK with native hardware bridges (camera, GPS, NFC, BLE, SQLite, widgets) and signing it on-device for near-instant builds.
+- **[VibeApp](https://github.com/Skykai521/VibeApp)** — An open-source Android app that generates, compiles, and installs native Java + XML APKs directly on-device, complete with version history and undo snapshots. By focusing on lightweight Java + XML instead of full Kotlin/Gradle projects, it achieves very fast setup times compared to AppCoder. It connects via API keys or even a local Ollama server for privacy-focused, self-hosted workflows.
+- **[Mobile Harness](https://github.com/techjarves/Mobile-Harness)** — An open-source Android coding IDE that brings a full rootless Ubuntu (PRoot) subsystem on-device along with CLI coding agents (Claude Code, DeepSeek, Antigravity). It is a powerful environment for developers who want full Linux terminal workflows (Node.js, Python, C++, PHP, live web previews) with API-driven agents, and offers an optional downloadable Android toolchain to compile and install APKs right on the phone.
+
+
+#### Open-Source
 - **[iappyxOS](https://github.com/iappyx/iappyxOS)** An open-source (MIT licence - very nice) on-device Android app builder that independently arrived at the same conclusion as AppCoder that making manual copy-paste into any AI chat (Claude, ChatGPT, Gemini) is the recommended default. Instead of compiling native Kotlin/Java projects, it injects AI-generated HTML/JS into a pre-built WebView shell APK with 37 native hardware bridges (camera, GPS, NFC, BLE, SQLite, widgets) and signs it on-device for near-instant builds.
 - **[VibeApp](https://github.com/Skykai521/VibeApp)** An open-source Android app that generates, compiles, and installs native Java + XML APKs but does not generate full Kotlin/Gradle projects. Includes a version history with undo snapshots. Unfortenatly requires an API key or a local Ollama server to run. Very quick setup times compared to AppCoder.
 - **[Mobile Harness](https://github.com/techjarves/Mobile-Harness)** Open-source Android coding IDE running a rootless Ubuntu (PRoot) subsystem on-device with CLI coding agents (Claude Code, DeepSeek, Antigravity). Primarily focused on general developer workflows (Linux terminal, Node.js/Python/C++/PHP, and live web app previews), with an optional downloadable Android toolchain that can also compile and install APKs on-device—unlike AppCoder's dedicated native Kotlin workflow, it requires API keys, is aimed at developers.
@@ -151,7 +159,7 @@ The focus of the AppCoder project is to target these non-programmers. Coding dir
 
 This section is for those who want to compile AppCoder from its source code. **If you just want to use and download the APK, you can skip this.**
 
-Unfortunately, documentation is not available currently since too much is still changing. Here are some tips which I believe help in getting started if you really need to look into the code.
+Unfortunately, documentation is not available currently but hare are some tips which I think help in getting started if you need to look into the code.
 
 This might be interesting for you if you want to implement your own LLM API calls or if you want to implement advanced LLM agent features to improve the code generation like automated testing.
 
