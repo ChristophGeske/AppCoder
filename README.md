@@ -208,11 +208,9 @@ AppCoder parses the files (full writes, surgical patches, or deletions), writes 
          Auto-Fix Loop)              ──▶ 📤 Export Clean APK
 ```
 
-### 4. `### 🗺️ Where to find things in the code`
-*Why change:* The codebase was modularized into `dialogs/ai/`—for example, `AppCoderSettingsStore.kt` now owns settings (not `FileEditorViewModel.kt`), and `GeminiHelper.kt` was split into `AiModelCatalog.kt` and `AiPayloadHelper.kt`.
+### 4. ### 🗺️ Where to find things in the code
 
-**FIND** the existing table and **REPLACE WITH:**
-```markdown
+
 | I want to change... | Look at |
 |---|---|
 | Main 4-phase AI screen & theme | `dialogs/FileEditorActivity.kt`, `res/layout/activity_file_editor.xml`, `res/values/colors_appcoder.xml`, `res/values/styles_appcoder.xml` |
@@ -230,7 +228,7 @@ AppCoder parses the files (full writes, surgical patches, or deletions), writes 
 | Build results, dirty-snapshot tracking, background install & Build Failed dialog | `handlers/EditorBuildEventListener.kt`, `activities/editor/EditorHandlerActivity.kt` |
 | Entry from home screen & external-chat return handling | `activities/MainActivity.kt` |
 | HTTP/JSON libraries | `core/app/build.gradle.kts` (OkHttp 4.10.0; Android `org.json`) |
-```
+
 
 ---
 
