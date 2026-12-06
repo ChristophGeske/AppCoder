@@ -8,7 +8,7 @@
 
 1.  **⬇️ Download the APK:**
     - Go to the **[latest release page](https://github.com/ChristophGeske/AppCoder/releases)**
-    - Download `app-arm64-v8a-release.apk` (for almost all modern Android phones) or another `.apk` matching your device.
+    - Download `app-arm64-v8a-dev.apk` (for almost all modern Android phones) or another `.apk` matching your device.
 
 2.  **💬 Pick Your AI Mode (No API Key Required!):**
     - **AI Chat / Subscription Mode (Recommended Default):** Use your existing free or paid chat apps (**Gemini, ChatGPT, Claude, Google AI Studio**, or **any other AI chat**) via copy & paste. No API key or billing account needed.
