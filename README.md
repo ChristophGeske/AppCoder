@@ -63,6 +63,14 @@ In contrast to programming helpers, no-code tools receive less attention, likely
 The focus of the AppCoder project is to target these non-programmers. Coding directly on a phone is not ideal when direct inline code modification is required, so professional developers will likely use a standard IDE instead. A desktop IDE is generally more powerful and flexible, but a phone-based IDE offers ease of use—and combined with an LLM that handles the coding, quickly building apps on mobile devices becomes possible.
 
 ### 📱 Alternative App Creation Tools
+
+### Phone-First Projects
+
+#### Open-Source
+* **[VibeApp](https://github.com/Skykai521/VibeApp)** An open-source Android app that generates, compiles, and installs native Java + XML APKs but does not generate full Kotlin/Gradle projects. Includes a version history with undo snapshots. Unfortenatly requires an API key or a local Ollama server to run. Very quick setup times compared to AppCoder.
+* **[iappyxOS](https://github.com/iappyx/iappyxOS)** An open-source (MIT licence - very nice) on-device Android app builder that independently arrived at the same conclusion as AppCoder that making manual copy-paste into any AI chat (Claude, ChatGPT, Gemini) is the recommended default. Instead of compiling native Kotlin/Java projects, it injects AI-generated HTML/JS into a pre-built WebView shell APK with 37 native hardware bridges (camera, GPS, NFC, BLE, SQLite, widgets) and signs it on-device for near-instant builds.
+ 
+#### Closed-Source
 *  **[Kiki.dev (formerly Appacella)](https://www.kiki.dev/)** A closed-source website for coding smartphone apps. It has 30 free iterations a month and 5 per day. Build time is fast and similar to this project. It uses an additional [Expo Go App](https://play.google.com/store/apps/details?id=host.exp.exponent) to transfer the built app to your phone. Quality was not as good during my testing, but they could easily upgrade to better models. 
 *  **[Rork](https://rork.com)** Similar website also using the additional [Expo Go App](https://play.google.com/store/apps/details?id=host.exp.exponent).
 *  **[Anything](https://www.createanything.com/)** Similar website also using the Expo Go App. They allow you to choose the latest coding models like Claude 3.5 Sonnet which should be able to create good code. However, in my testing, the resulting Tetris app I built for testing purposes was not working well despite very long generation times. They are also free of charge for the first few apps.
@@ -71,6 +79,9 @@ The focus of the AppCoder project is to target these non-programmers. Coding dir
 ### 💻 Alternative Full IDEs or Software (mostly focused on programmers, some at casual users too) 
 - [Cursor](https://www.cursor.com/), [OpenAl Codex](https://developers.openai.com/codex), [Devin by Cognition](https://app.devin.ai/), [Windsurf by Cognition](https://windsurf.com/editor), [Github Copilot](https://github.com/features/copilot), [Gemini Code Assist](https://codeassist.google/), [Claude Code](https://www.anthropic.com/claude-code), [Cline](https://cline.bot/), [Trae](https://www.trae.ai/), [Augment Code](https://www.augmentcode.com/), [Roo Code](https://github.com/RooCodeInc/Roo-Code), [Void](https://voideditor.com/), [Zed](https://zed.dev/), [Aider](https://aider.chat/), [Lovable](https://lovable.dev/), [Bolt](https://bolt.new/), [Firebase Studio](https://firebase.studio/), [Manus](https://manus.im/guest), [Junie](https://jb.gg/try_junie​), [LocalSite-ai](https://github.com/weise25/LocalSite-ai), [Base44](https://base44.com/), [Alibaba's Qoder](https://qoder.com/), [Vercel's v0](https://www.v0.app), [Replit](https://replit.com/ai), [Replit Agent 3](https://replit.com/agent3), [CreateAnything](https://www.createanything.com/), [Google's Jules](https://jules.google.com), [Z-AI’s GLM Coding](https://chat.z.ai/), [Factory AI](https://app.factory.ai/), [Blitzy](https://blitzy.com/), [Abacus.ai Deep Agent](https://deepagent-desktop.abacus.ai/), [Emergent](https://app.emergent.sh/landing), [Kilo Code](https://kilocode.ai/), [Warp Code](https://www.warp.dev), [Athas Code Editor](https://athas.dev/), [Zoer](https://zoer.ai/), [LingGuang](http://www.lingguang.com/), [Open Code](https://github.com/anomalyco/opencode), [MeDo](https://medo.dev/), Pi(https://pi.dev/)
 
+### Further Noteworthy Projects
+*  **[Kiwimake (AnyAppAgent)](https://github.com/maddada/AnyAppAgent)** Acompanion app on your PC runs Claude Code, compiles the APK, auto-fixes build failures, and pushes the finished app back to your phone. However it requires other hardware and doesnt run directly on the phone. (MIT licence - nice)
+  
 ---
 
 ## 🛠️ For more serious Developers: Building AppCoder from Source
