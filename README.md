@@ -85,7 +85,7 @@ The focus of the AppCoder project is to target these non-programmers. Coding dir
 
 ### Desktop-Assisted Mobile Builders (Phone Remote + Computer)
 - **[Bitrig](https://bitrig.com/)** Closed-source Mac app (requires an Apple Silicon Mac and Xcode) that builds native Swift apps for Apple platforms using your own Claude/ChatGPT subscription or coding agents, paired with an optional iPhone/iPad remote app (`Bitrig Remote`) for building on the go.
-- **[Kiwimake (AnyAppAgent)](https://github.com/maddada/AnyAppAgent)** Acompanion app on your PC runs Claude Code, compiles the APK, auto-fixes build failures, and pushes the finished app back to your phone. However it requires other hardware and doesnt run directly on the phone. (MIT licence - nice)
+- **[Kiwimake (AnyAppAgent)](https://github.com/maddada/AnyAppAgent)** — A neat open-source (MIT-licensed) companion setup where your PC runs Claude Code, compiles the APK, auto-fixes build failures, and pushes the finished app straight back to your phone. While it requires a companion computer rather than building standalone on-device.
 
 ### 💻 Alternative Full IDEs or Software (mostly focused on programmers, some at casual users too)
 
