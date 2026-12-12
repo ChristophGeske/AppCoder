@@ -22,7 +22,6 @@ import java.io.File
  */
 object BrowserAiBridge {
 
-    // Markdown/HTML-safe markers (never eaten as <scheme:path> autolinks by browser chat UIs)
     const val START_MARKER = "===APPCODER_START==="
     const val END_MARKER = "===APPCODER_END==="
 
@@ -62,6 +61,14 @@ object BrowserAiBridge {
     )
     private val DELETE_REGEX = Regex(
         """(?:={3,}|<{2,})\s*DELETE\s*:\s*([^\n=<>]+?)\s*(?:={3,}|>{2,})""",
+        RegexOption.IGNORE_CASE
+    )
+    private val DOWNLOAD_ASSET_REGEX = Regex(
+        """(?:={3,}|<{2,})\s*DOWNLOAD[_\s-]?ASSET\s*:\s*([^\n|<>]+?)\s*\|\s*(https?://[^\n=<>]+?)\s*(?:={3,}|>{2,})""",
+        RegexOption.IGNORE_CASE
+    )
+    private val REQUEST_USER_ASSETS_REGEX = Regex(
+        """(?:={3,}|<{2,})\s*REQUEST[_\s-]?USER[_\s-]?ASSETS\s*:\s*([^\n=<>]+?)\s*(?:={3,}|>{2,})""",
         RegexOption.IGNORE_CASE
     )
     private val HAS_MORE_REGEX = Regex(
@@ -104,7 +111,10 @@ object BrowserAiBridge {
         "// complete raw file content",
         "Short 1-3 sentence summary of what this batch added or fixed.",
         "Brief summary of the fix.",
-        "===FILE: relative/path/File.kt==="
+        "===FILE: relative/path/File.kt===",
+        "===FILE: path===",
+        "[https://direct-free-image-url.com/asset.png](https://direct-free-image-url.com/asset.png)",
+        "Short question explaining what images/files to pick"
     )
 
     private val PROMPT_HEADER_MARKERS = listOf(
@@ -112,13 +122,26 @@ object BrowserAiBridge {
         "You are an expert Android Kotlin developer generating directly usable code for AppCoder.",
         "You are an expert Android Kotlin developer taking over an in-progress AppCoder project",
         "IMPORTANT: Return ONLY the COMPLETE fixed file(s) inside one ```text code block",
-        "Your previous output could not be parsed by AppCoder."
+        "Your previous output could not be parsed by AppCoder.",
+        "Put the ENTIRE response inside one ```text code block using the exact same markers"
     )
 
     private fun isTemplatePlaceholderBlock(blockBody: String): Boolean {
         return TEMPLATE_PLACEHOLDER_MARKERS.any { marker ->
             blockBody.contains(marker, ignoreCase = true)
         }
+    }
+
+    private fun isRealCodeBlock(blockBody: String): Boolean {
+        if (isTemplatePlaceholderBlock(blockBody)) return false
+        val hasFileOps = FILE_BLOCK_REGEX.containsMatchIn(blockBody) ||
+                PATCH_BLOCK_REGEX.containsMatchIn(blockBody) ||
+                DELETE_REGEX.containsMatchIn(blockBody) ||
+                DOWNLOAD_ASSET_REGEX.containsMatchIn(blockBody) ||
+                REQUEST_USER_ASSETS_REGEX.containsMatchIn(blockBody)
+        if (hasFileOps) return true
+        val trimmed = blockBody.trim()
+        return trimmed.contains("{") && trimmed.contains("}")
     }
 
     private fun looksLikeOwnPrompt(text: String): Boolean {
@@ -132,7 +155,7 @@ object BrowserAiBridge {
         if (text.isBlank()) return PastedContentKind.PLAIN_TEXT
 
         val completeBlocks = FULL_BLOCK_REGEX.findAll(text).map { it.groupValues[1] }.toList()
-        val realBlocks = completeBlocks.filterNot { isTemplatePlaceholderBlock(it) }
+        val realBlocks = completeBlocks.filter { isRealCodeBlock(it) }
 
         if (realBlocks.isNotEmpty()) {
             val lastReal = realBlocks.last()
@@ -143,13 +166,21 @@ object BrowserAiBridge {
             }
         }
 
-        if (completeBlocks.isNotEmpty() || looksLikeOwnPrompt(text) || isTemplatePlaceholderBlock(text)) {
+        val lastStart = START_MARKER_REGEX.findAll(text).lastOrNull()
+        val lastEnd = END_MARKER_REGEX.findAll(text).lastOrNull()
+        val hasUnclosedTrailingBlock = lastStart != null && (lastEnd == null || lastStart.range.first > lastEnd.range.last)
+
+        if (!hasUnclosedTrailingBlock && (looksLikeOwnPrompt(text) || isTemplatePlaceholderBlock(text))) {
             return PastedContentKind.OWN_PROMPT
         }
 
         if (TYPE_ERROR_FIX_REGEX.containsMatchIn(text)) return PastedContentKind.ERROR_FIX
         if (TYPE_APP_CODE_REGEX.containsMatchIn(text)) return PastedContentKind.APP_CODE
-        if (START_MARKER_REGEX.containsMatchIn(text) || OPEN_FILE_TAG_REGEX.containsMatchIn(text)) {
+        if (START_MARKER_REGEX.containsMatchIn(text) ||
+            OPEN_FILE_TAG_REGEX.containsMatchIn(text) ||
+            DOWNLOAD_ASSET_REGEX.containsMatchIn(text) ||
+            REQUEST_USER_ASSETS_REGEX.containsMatchIn(text)
+        ) {
             return PastedContentKind.APP_CODE
         }
 
@@ -171,9 +202,6 @@ object BrowserAiBridge {
         ) : ParseResult()
     }
 
-    /**
-     * JSON Schema for Google AI Studio's Structured Outputs toggle (includes soft-batch fields).
-     */
     fun getAiStudioStructuredOutputSchema(): String = JSONObject().apply {
         put("type", "object")
         put("properties", JSONObject().apply {
@@ -202,6 +230,17 @@ object BrowserAiBridge {
             put("filesToDelete", JSONObject().apply {
                 put("type", "array")
                 put("items", JSONObject().put("type", "string"))
+            })
+            put("assetsToDownload", JSONObject().apply {
+                put("type", "array")
+                put("items", JSONObject().apply {
+                    put("type", "object")
+                    put("properties", JSONObject().apply {
+                        put("targetPath", JSONObject().put("type", "string"))
+                        put("url", JSONObject().put("type", "string"))
+                    })
+                    put("required", JSONArray().put("targetPath").put("url"))
+                })
             })
             put("hasMore", JSONObject().put("type", "boolean"))
             put("remainingFiles", JSONObject().apply {
@@ -236,6 +275,15 @@ object BrowserAiBridge {
             sb.appendLine("- If more files are needed after this batch, set ===HAS_MORE: true=== and list the remaining relative paths in ===REMAINING_FILES: ...===. Otherwise set ===HAS_MORE: false===.")
         }
         sb.appendLine()
+        sb.appendLine("ASSETS & GALLERY TOOLS (CHOOSE THE RIGHT OPTION AUTOMATICALLY):")
+        sb.appendLine("1. Browse ALL phone photos at runtime (e.g., general gallery/viewer): Do NOT ask AppCoder for files — simply request READ_MEDIA_IMAGES / READ_EXTERNAL_STORAGE in the generated app and query MediaStore.")
+        sb.appendLine("2. Bundle SPECIFIC user images/audio into the app (e.g., swipe app of favorite photos, custom logo): If not already listed under PROJECT ASSETS below, emit:")
+        sb.appendLine("   ===REQUEST_USER_ASSETS: target=app/src/main/res/drawable | multiple=true | includeImages=false | prompt=Short question explaining what images/files to pick===")
+        sb.appendLine("   (Set includeImages=true ONLY if you need to visually inspect the images; otherwise keep includeImages=false so AppCoder returns just the exact R.drawable.* names.)")
+        sb.appendLine("3. Download FREE online images/audio directly into the project (e.g., Wikimedia Commons / CC0 direct file URLs): Emit alongside your code:")
+        sb.appendLine("   ===DOWNLOAD_ASSET: app/src/main/res/drawable/my_asset.png | [https://direct-free-image-url.com/asset.png===](https://direct-free-image-url.com/asset.png===)")
+        sb.appendLine("   (AppCoder downloads each URL silently before compiling. No message back means all downloads succeeded — AppCoder will ONLY reply if a URL fails so you can replace just that URL.)")
+        sb.appendLine()
         sb.appendLine("STRICT OUTPUT FORMAT (PUT THE ENTIRE RESPONSE INSIDE ONE PLAIN CODE BLOCK — NO JSON):")
         sb.appendLine("```text")
         sb.appendLine(START_MARKER)
@@ -263,10 +311,6 @@ object BrowserAiBridge {
         sb.appendLine("  ===END_PATCH===")
     }
 
-    /**
-     * Ensures every segment of a package name is a valid Java/Android identifier
-     * (never starts with a digit, never empty).
-     */
     fun sanitizePackageName(rawPackage: String, fallbackAppName: String): String {
         val rawSegments = rawPackage.trim().split('.').filter { it.isNotBlank() }
         if (rawSegments.size >= 2) {
@@ -281,10 +325,6 @@ object BrowserAiBridge {
         return "com.example.$safeApp"
     }
 
-    /**
-     * Prevents Android 14+ (targetSdk 34+) SecurityException in AndroidIDE's LogSenderService
-     * by ensuring FOREGROUND_SERVICE and FOREGROUND_SERVICE_DATA_SYNC exist in AndroidManifest.xml.
-     */
     fun ensureAndroid14LogSenderPermissions(projectDir: File) {
         val manifestFile = File(projectDir, "app/src/main/AndroidManifest.xml")
         if (!manifestFile.exists() || !manifestFile.isFile) return
@@ -309,7 +349,6 @@ object BrowserAiBridge {
             content = content.substring(0, insertPos) + insertion + content.substring(insertPos)
             manifestFile.writeText(content)
         } catch (_: Exception) {
-            // Non-fatal: do not block the build if manifest is temporarily unreadable
         }
     }
 
@@ -324,6 +363,7 @@ object BrowserAiBridge {
         val safePackage = sanitizePackageName(packageName, appName)
         val isExisting = existingProjectDir != null && existingProjectDir.exists() && existingProjectDir.isDirectory
         val isErrorFix = !errorContext.isNullOrBlank()
+        val projectAssets = AssetManagerHelper.listProjectAssets(existingProjectDir)
 
         return buildString {
             appendLine("You are an expert Android Kotlin developer generating directly usable code for AppCoder.")
@@ -337,6 +377,12 @@ object BrowserAiBridge {
             appendLine("- IMPORTANT: NEVER set compileSdk above 34 (only SDK 34 is installed on-device).")
             appendLine("- IMPORTANT: NEVER edit, duplicate, or delete AppCoderDevBridge.kt.")
             appendLine()
+
+            if (projectAssets.isNotEmpty()) {
+                appendLine("PROJECT ASSETS ALREADY ON DISK (use these exact resource IDs/paths):")
+                projectAssets.forEach { appendLine("- $it") }
+                appendLine()
+            }
 
             if (isErrorFix) {
                 appendLine("BUILD / RUNTIME ERROR TO FIX:")
@@ -394,11 +440,6 @@ object BrowserAiBridge {
         appendLine("Package / Namespace: $packageName")
     }
 
-    /**
-     * Standalone continuation prompt used when switching to a DIFFERENT AI model/provider
-     * or starting a fresh chat mid-batch. Includes the full App Goal + every file already
-     * written in earlier batches so the new model has complete context.
-     */
     fun buildModelSwitchBatchPrompt(
         appName: String,
         appDescription: String,
@@ -500,14 +541,6 @@ object BrowserAiBridge {
         return clip.getItemAt(0).coerceToText(context)?.toString().orEmpty()
     }
 
-    /**
-     * Copies [promptText] to the clipboard and switches to the browser.
-     * - When [preferExistingThread] is true (error fixes / Batch 2+), brings the default browser
-     *   straight back to the foreground so your open Gemini/ChatGPT/Claude thread is preserved
-     *   without opening a new tab or losing chat history.
-     * - When false (fresh prompt), opens [provider.url] while passing EXTRA_APPLICATION_ID so
-     *   Chrome reuses AppCoder's tab instead of spawning duplicate tabs.
-     */
     fun copyPromptAndOpenBrowser(
         context: Context,
         provider: BrowserProvider,
@@ -521,17 +554,14 @@ object BrowserAiBridge {
         }
 
         if (preferExistingThread) {
-            // 1. First try resuming the installed provider app (ChatGPT / Claude / Gemini) directly on its open thread
             if (tryResumeInstalledProviderApp(context, provider)) {
                 return true
             }
-            // 2. Otherwise resume the web browser (for AI Studio or web-only users)
             if (tryResumeWebBrowser(context)) {
                 return true
             }
         }
 
-        // Fresh launch: opens the installed provider app via App Links or opens the website in the browser
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(provider.url)).apply {
             addCategory(Intent.CATEGORY_BROWSABLE)
             putExtra(android.provider.Browser.EXTRA_APPLICATION_ID, context.packageName)
@@ -561,7 +591,6 @@ object BrowserAiBridge {
                 context.startActivity(launchIntent)
                 return true
             } catch (_: Exception) {
-                // Try next package or fall back to browser
             }
         }
         return false
@@ -598,7 +627,6 @@ object BrowserAiBridge {
             false
         }
     }
-
 
     fun buildThreadErrorFixPrompt(
         appName: String,
@@ -669,7 +697,9 @@ object BrowserAiBridge {
 
         val hasMarkers = START_MARKER_REGEX.containsMatchIn(normalized) ||
                 OPEN_FILE_TAG_REGEX.containsMatchIn(normalized) ||
-                PATCH_BLOCK_REGEX.containsMatchIn(normalized)
+                PATCH_BLOCK_REGEX.containsMatchIn(normalized) ||
+                DOWNLOAD_ASSET_REGEX.containsMatchIn(normalized) ||
+                REQUEST_USER_ASSETS_REGEX.containsMatchIn(normalized)
 
         if (hasMarkers) {
             return parseMarkerFormat(normalized, repairPrompt)
@@ -678,11 +708,50 @@ object BrowserAiBridge {
         return parseJsonFormat(normalized, repairPrompt)
     }
 
+    private fun parseUserAssetRequestSpec(spec: String): UserAssetRequest {
+        var targetDir = "app/src/main/res/drawable"
+        var allowMultiple = true
+        var includeImages = false
+        var prompt = ""
+
+        val parts = spec.split('|').map { it.trim() }.filter { it.isNotBlank() }
+        for (part in parts) {
+            val eqIdx = part.indexOf('=')
+            if (eqIdx > 0) {
+                val key = part.substring(0, eqIdx).trim().lowercase()
+                val value = part.substring(eqIdx + 1).trim()
+                when (key) {
+                    "target", "dir", "targetdir" -> if (value.isNotBlank()) targetDir = value
+                    "multiple", "allowmultiple" -> allowMultiple = !value.equals("false", ignoreCase = true)
+                    "count" -> allowMultiple = !value.equals("single", ignoreCase = true) && value != "1"
+                    "includeimages", "includeimagesformodel", "sendimages" ->
+                        includeImages = value.equals("true", ignoreCase = true)
+                    "prompt", "message", "description" -> if (value.isNotBlank()) prompt = value
+                }
+            } else if (prompt.isBlank()) {
+                prompt = part
+            }
+        }
+
+        return UserAssetRequest(
+            targetDir = targetDir,
+            allowMultiple = allowMultiple,
+            includeImagesForModel = includeImages,
+            prompt = prompt.ifBlank { "Select images or files from your phone to include in this app." }
+        )
+    }
+
     private fun parseMarkerFormat(normalized: String, repairPrompt: String): ParseResult {
         val completeBlocks = FULL_BLOCK_REGEX.findAll(normalized).map { it.groupValues[1] }.toList()
-        val realBlocks = completeBlocks.filterNot { isTemplatePlaceholderBlock(it) }
+        val realBlocks = completeBlocks.filter { isRealCodeBlock(it) }
 
-        if (completeBlocks.isNotEmpty() && realBlocks.isEmpty()) {
+        val lastStart = START_MARKER_REGEX.findAll(normalized).lastOrNull()
+        val endMatch = END_MARKER_REGEX.findAll(normalized).lastOrNull()
+        val hasUnclosedTrailingBlock = lastStart != null && (endMatch == null || lastStart.range.first > endMatch.range.last)
+
+        if (realBlocks.isEmpty() && !hasUnclosedTrailingBlock &&
+            (looksLikeOwnPrompt(normalized) || completeBlocks.any { isTemplatePlaceholderBlock(it) })
+        ) {
             return ParseResult.Failure(
                 userTitle = "You Pasted AppCoder's Own Prompt",
                 userMessage = "Your clipboard still contained AppCoder's prompt instead of the AI's reply.\n\n" +
@@ -691,16 +760,14 @@ object BrowserAiBridge {
             )
         }
 
-        val endMatch = END_MARKER_REGEX.findAll(normalized).lastOrNull()
         val body = if (realBlocks.isNotEmpty()) {
             realBlocks.last()
         } else {
-            val startMatch = START_MARKER_REGEX.findAll(normalized).lastOrNull()
             when {
-                startMatch != null && endMatch != null && endMatch.range.first > startMatch.range.last ->
-                    normalized.substring(startMatch.range.last + 1, endMatch.range.first)
-                startMatch != null ->
-                    normalized.substring(startMatch.range.last + 1)
+                lastStart != null && endMatch != null && endMatch.range.first > lastStart.range.last ->
+                    normalized.substring(lastStart.range.last + 1, endMatch.range.first)
+                lastStart != null ->
+                    normalized.substring(lastStart.range.last + 1)
                 else ->
                     normalized
             }
@@ -720,6 +787,7 @@ object BrowserAiBridge {
         val filesToWrite = linkedMapOf<String, String>()
         val filesToPatch = linkedMapOf<String, List<AiCodePatch>>()
         val filesToDelete = mutableListOf<String>()
+        val assetsToDownload = mutableListOf<AssetDownloadRequest>()
 
         for (match in FILE_BLOCK_REGEX.findAll(body)) {
             val path = cleanExtractedPath(match.groupValues[1])
@@ -751,8 +819,23 @@ object BrowserAiBridge {
             if (path.isNotBlank()) filesToDelete.add(path)
         }
 
-        // If the model wrapped JSON inside APPCODER_START ... APPCODER_END, transparently parse the JSON
-        if (filesToWrite.isEmpty() && filesToPatch.isEmpty() && filesToDelete.isEmpty()) {
+        for (dlMatch in DOWNLOAD_ASSET_REGEX.findAll(body)) {
+            val targetPath = cleanExtractedPath(dlMatch.groupValues[1])
+            val url = dlMatch.groupValues[2].trim()
+            if (targetPath.isNotBlank() && url.isNotBlank()) {
+                assetsToDownload.add(AssetDownloadRequest(targetPath, url))
+            }
+        }
+
+        val userAssetsReq = REQUEST_USER_ASSETS_REGEX.find(body)
+            ?.groupValues?.get(1)
+            ?.trim()
+            ?.takeIf { it.isNotBlank() }
+            ?.let { parseUserAssetRequestSpec(it) }
+
+        if (filesToWrite.isEmpty() && filesToPatch.isEmpty() && filesToDelete.isEmpty() &&
+            assetsToDownload.isEmpty() && userAssetsReq == null
+        ) {
             val trimmedBody = body.trim()
             if (trimmedBody.contains("{") && trimmedBody.contains("}")) {
                 val jsonAttempt = parseJsonFormat(trimmedBody, repairPrompt)
@@ -795,7 +878,9 @@ object BrowserAiBridge {
                 requestMoreFiles = emptyList(),
                 conclusion = conclusion,
                 hasMore = hasMore,
-                remainingFiles = remainingFiles
+                remainingFiles = remainingFiles,
+                assetsToDownload = assetsToDownload,
+                requestUserAssets = userAssetsReq
             )
         )
     }
@@ -846,6 +931,7 @@ object BrowserAiBridge {
         val filesToDelete = mutableListOf<String>()
         val requestMoreFiles = mutableListOf<String>()
         val remainingFiles = mutableListOf<String>()
+        val assetsToDownload = mutableListOf<AssetDownloadRequest>()
 
         val writeArr = root.optJSONArray("filesToWrite") ?: root.optJSONArray("files_to_write")
         if (writeArr != null) {
@@ -880,6 +966,31 @@ object BrowserAiBridge {
             }
         }
 
+        val dlArr = root.optJSONArray("assetsToDownload") ?: root.optJSONArray("assets_to_download")
+        if (dlArr != null) {
+            for (i in 0 until dlArr.length()) {
+                val obj = dlArr.optJSONObject(i) ?: continue
+                val tPath = obj.optString("targetPath", "").ifBlank { obj.optString("target_path", "") }.trim()
+                val url = obj.optString("url", "").trim()
+                if (tPath.isNotBlank() && url.isNotBlank()) {
+                    assetsToDownload.add(AssetDownloadRequest(tPath, url))
+                }
+            }
+        }
+
+        val reqAssetsObj = root.optJSONObject("requestUserAssets") ?: root.optJSONObject("request_user_assets")
+        val requestUserAssets = reqAssetsObj?.let { obj ->
+            val prompt = obj.optString("prompt", "").trim()
+            if (prompt.isNotBlank()) {
+                UserAssetRequest(
+                    targetDir = obj.optString("targetDir", "app/src/main/res/drawable").ifBlank { "app/src/main/res/drawable" },
+                    allowMultiple = obj.optBoolean("allowMultiple", true),
+                    includeImagesForModel = obj.optBoolean("includeImagesForModel", false),
+                    prompt = prompt
+                )
+            } else null
+        }
+
         val moreArr = root.optJSONArray("requestMoreFiles") ?: root.optJSONArray("request_more_files")
         if (moreArr != null) {
             for (i in 0 until moreArr.length()) {
@@ -899,7 +1010,9 @@ object BrowserAiBridge {
         val hasMore = root.optBoolean("hasMore", false) || root.optBoolean("has_more", false) || remainingFiles.isNotEmpty()
         val conclusion = root.optString("conclusion", "").ifBlank { root.optString("summary", "") }.ifBlank { null }
 
-        if (filesToWrite.isEmpty() && filesToPatch.isEmpty() && filesToDelete.isEmpty()) {
+        if (filesToWrite.isEmpty() && filesToPatch.isEmpty() && filesToDelete.isEmpty() &&
+            assetsToDownload.isEmpty() && requestUserAssets == null
+        ) {
             return ParseResult.Failure(
                 userTitle = "No Files Found in Output",
                 userMessage = "Valid JSON was detected, but 'filesToWrite' and 'filesToDelete' were empty.",
@@ -915,7 +1028,9 @@ object BrowserAiBridge {
                 requestMoreFiles = requestMoreFiles,
                 conclusion = conclusion,
                 hasMore = hasMore,
-                remainingFiles = remainingFiles
+                remainingFiles = remainingFiles,
+                assetsToDownload = assetsToDownload,
+                requestUserAssets = requestUserAssets
             )
         )
     }

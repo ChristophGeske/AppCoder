@@ -254,6 +254,15 @@ class GeminiWorkflowCoordinator(
                     root.optBoolean("has_more", false) ||
                     remainingFiles.isNotEmpty()
 
+            val assetsToDownload = mutableListOf<com.itsaky.androidide.dialogs.ai.AssetDownloadRequest>()
+            root.optJSONArrayByKeys("assetsToDownload", "assets_to_download")?.forEachObject { aObj ->
+                val tPath = aObj.optStringByKeys("targetPath", "target_path")?.trim().orEmpty()
+                val url = aObj.optString("url", "").trim()
+                if (tPath.isNotBlank() && url.isNotBlank()) {
+                    assetsToDownload.add(com.itsaky.androidide.dialogs.ai.AssetDownloadRequest(tPath, url))
+                }
+            }
+
             val conclusionText = root.optStringByKeys("conclusion", "summary")?.trim()
             val fm = FileModifications(
                 filesToWrite = filesMap,
@@ -262,7 +271,8 @@ class GeminiWorkflowCoordinator(
                 requestMoreFiles = requestMore,
                 conclusion = conclusionText,
                 hasMore = hasMore,
-                remainingFiles = remainingFiles
+                remainingFiles = remainingFiles,
+                assetsToDownload = assetsToDownload
             )
             fm to if (requestMore.isNotEmpty()) requestMore else null
         } catch (e: JSONException) {
@@ -592,9 +602,43 @@ class GeminiWorkflowCoordinator(
 
         val filteredFilesToDelete = modifications.filesToDelete.filterNot { filePath -> File(filePath).name in PROTECTED_FILES }
         val hasOps = modifications.filesToWrite.isNotEmpty() || modifications.filesToPatch.isNotEmpty() || filteredFilesToDelete.isNotEmpty()
+        val hasDownloads = modifications.assetsToDownload.isNotEmpty()
 
         modifications.conclusion?.trim()?.takeIf { it.isNotBlank() }?.let { c ->
             accumulatedConclusions.add("Batch #$batchNumber: $c")
+        }
+
+        fun runDownloadsThenContinue(morePending: Boolean) {
+            if (!hasDownloads) {
+                onApplied(morePending)
+                return
+            }
+            Thread {
+                logViaBridge("🌐 Downloading ${modifications.assetsToDownload.size} online asset(s)...\n")
+                val dl = com.itsaky.androidide.dialogs.ai.AssetManagerHelper.downloadAssets(
+                    projectDir = projectDir,
+                    requests = modifications.assetsToDownload
+                )
+                bridge.runOnUiThreadBridge {
+                    if (dl.succeededPaths.isNotEmpty()) {
+                        anyChangesApplied = true
+                        AppVersionStore.markUnverified(projectDir)
+                        runCatching { File(projectDir, DIRTY_SNAPSHOT_MARKER).writeText("api_assets") }
+                        logViaBridge("✅ Downloaded ${dl.succeededPaths.size} asset(s) silently.\n")
+                    }
+                    if (dl.failures.isNotEmpty()) {
+                        handleError(
+                            com.itsaky.androidide.dialogs.ai.AssetManagerHelper.formatFailuresForLlm(
+                                dl.failures,
+                                dl.succeededPaths
+                            ),
+                            null
+                        )
+                    } else {
+                        onApplied(morePending)
+                    }
+                }
+            }.start()
         }
 
         if (hasOps) {
@@ -631,9 +675,11 @@ class GeminiWorkflowCoordinator(
                     if (summary.isNotBlank()) logViaBridge(summary)
 
                     val morePending = modifications.hasMore || modifications.remainingFiles.isNotEmpty()
-                    onApplied(morePending)
+                    runDownloadsThenContinue(morePending)
                 }
             }
+        } else if (hasDownloads) {
+            runDownloadsThenContinue(modifications.hasMore || modifications.remainingFiles.isNotEmpty())
         } else {
             logViaBridge("Batch #$batchNumber had no file changes.\n")
             onApplied(false)

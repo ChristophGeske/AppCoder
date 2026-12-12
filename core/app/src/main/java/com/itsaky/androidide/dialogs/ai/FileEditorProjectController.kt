@@ -31,6 +31,7 @@ class FileEditorProjectController(
     private val spotlightProvider: () -> FileEditorSpotlightHelper,
     private val appNameAutocomplete: AutoCompleteTextView,
     private val btnNewApp: Button,
+    private val btnBrowseProjects: Button,
     private val appVersionLayout: LinearLayout,
     private val appVersionSpinner: Spinner,
     private val btnStartModifyVersion: Button,
@@ -82,6 +83,21 @@ class FileEditorProjectController(
             onHideBanner()
             appNameAutocomplete.requestFocus()
             Toast.makeText(context, "Ready for a new app.", Toast.LENGTH_SHORT).show()
+        }
+
+        btnBrowseProjects.setOnClickListener {
+            ProjectPickerSheet.show(
+                context = context,
+                projectsBaseDir = viewModel.projectsBaseDir,
+                settings = settings,
+                activeAppName = activeAppKey,
+                onProjectSelected = { selectedName ->
+                    selectExistingProject(selectedName)
+                },
+                onNewAppRequested = {
+                    btnNewApp.performClick()
+                }
+            )
         }
 
         btnStartModifyVersion.setOnClickListener {
@@ -185,9 +201,6 @@ class FileEditorProjectController(
             settings.setVersionDescription(activeAppKey, activeVersionKey, text)
             onRefreshActionState()
         })
-        etPastedResponse.setOnFocusChangeListener { _, hasFocus ->
-            if (hasFocus) spotlightProvider().apply(SpotlightStep.PASTE_OUTPUT, autoScroll = false)
-        }
 
         etPastedResponse.addTextChangedListener(textWatcher { text ->
             val kind = BrowserAiBridge.detectPastedContentKind(text)
@@ -356,14 +369,31 @@ class FileEditorProjectController(
         btnShareVersionApk.visibility = View.GONE
     }
 
+    fun selectExistingProject(selected: String) {
+        val clean = selected.trim()
+        if (clean.isBlank()) return
+        setProgrammaticSync(true)
+        appNameAutocomplete.setText(clean)
+        setProgrammaticSync(false)
+        activeAppWasExisting = true
+        lastConfirmedExistingAppName = clean
+        isInModificationDraftMode = false
+        draftBaseVersionKey = null
+        activeAppKey = clean
+        settings.lastAppName = clean
+        viewModel.updateIsModifyingProjectFlag(true)
+        viewModel.onProjectNameSelected(clean)
+        scrollController.hideKeyboard()
+        appNameAutocomplete.clearFocus()
+    }
+
     fun refreshExistingProjectsDropdown() {
         val baseDir = viewModel.projectsBaseDir ?: return
-        val names = baseDir.listFiles { file -> file.isDirectory && !file.name.startsWith(".") }
-            ?.map { it.name.substringBeforeLast("_v") }
-            ?.filter { it.isNotBlank() }
-            ?.distinct()
-            ?.sorted()
-            ?: emptyList()
+        val names = ProjectCatalog.listProjects(
+            projectsBaseDir = baseDir,
+            hasTempFailed = { settings.hasTempFailedVersion(it) },
+            sortOrder = settings.projectSortOrder
+        ).map { it.name }
 
         appNameAutocomplete.setAdapter(ArrayAdapter(context, android.R.layout.simple_dropdown_item_1line, names))
 

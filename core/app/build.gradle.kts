@@ -34,6 +34,10 @@ android {
     }
   }
 
+  testOptions {
+    unitTests.isReturnDefaultValues = true
+  }
+
   defaultConfig {
     applicationId = BuildConfig.packageName
     vectorDrawables.useSupportLibrary = true
@@ -57,7 +61,12 @@ android {
     abortOnError = false
     disable.addAll(arrayOf("VectorPath", "NestedWeights", "ContentDescription", "SmallSp"))
   }
+
+  testOptions {
+    unitTests.isReturnDefaultValues = true
+  }
 }
+
 
 kapt {
   arguments {

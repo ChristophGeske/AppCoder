@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.util.Log
 import android.view.View
@@ -16,6 +17,7 @@ import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.Insets
 import androidx.core.view.isVisible
+import androidx.lifecycle.lifecycleScope
 import androidx.transition.TransitionManager
 import androidx.transition.doOnEnd
 import com.google.android.material.transition.MaterialSharedAxis
@@ -25,9 +27,13 @@ import com.itsaky.androidide.app.EdgeToEdgeIDEActivity
 import com.itsaky.androidide.databinding.ActivityMainBinding
 import com.itsaky.androidide.dialogs.AutoFixStateManager
 import com.itsaky.androidide.dialogs.FileEditorActivity
+import com.itsaky.androidide.dialogs.ai.AppCoderPermissionFlow
+import com.itsaky.androidide.dialogs.ai.AppCoderSettingsStore
+import com.itsaky.androidide.dialogs.ai.GradleCacheWarmupLauncher
 import com.itsaky.androidide.preferences.internal.GeneralPreferences
 import com.itsaky.androidide.projects.IProjectManager
 import com.itsaky.androidide.templates.ITemplateProvider
+import com.itsaky.androidide.utils.Environment
 import com.itsaky.androidide.viewmodel.MainViewModel
 import java.io.File
 
@@ -39,6 +45,7 @@ class MainActivity : EdgeToEdgeIDEActivity() {
     private val STORAGE_PERMISSION_REQUEST_CODE = 101
 
     private lateinit var fileEditorResultLauncher: ActivityResultLauncher<Intent>
+    private lateinit var settingsStore: AppCoderSettingsStore
 
     private data class AiLaunchPayload(
         val projectsRootOverride: String?,
@@ -75,6 +82,8 @@ class MainActivity : EdgeToEdgeIDEActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        settingsStore = AppCoderSettingsStore(this)
 
         fileEditorResultLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
             Log.d(TAG, "FileEditorActivity result received. ResultCode: ${result.resultCode}")
@@ -232,6 +241,9 @@ class MainActivity : EdgeToEdgeIDEActivity() {
     }
 
     private fun checkAndRequestStoragePermission(): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && android.os.Environment.isExternalStorageManager()) {
+            return true
+        }
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
             ActivityCompat.requestPermissions(
                 this, arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE), STORAGE_PERMISSION_REQUEST_CODE
@@ -275,15 +287,14 @@ class MainActivity : EdgeToEdgeIDEActivity() {
 
     override fun onResume() {
         super.onResume()
-        val settings = com.itsaky.androidide.dialogs.ai.AppCoderSettingsStore(this)
-        val pendingApp = settings.consumePendingExternalChatReturnApp()
+        val pendingApp = settingsStore.consumePendingExternalChatReturnApp()
         if (!pendingApp.isNullOrBlank()) {
-            val intent = com.itsaky.androidide.dialogs.FileEditorActivity.newIntent(
+            val intent = FileEditorActivity.newIntent(
                 this,
-                com.itsaky.androidide.utils.Environment.PROJECTS_DIR.absolutePath
+                Environment.PROJECTS_DIR.absolutePath
             ).apply {
-                putExtra(com.itsaky.androidide.dialogs.FileEditorActivity.EXTRA_PREFILL_APP_NAME, pendingApp)
-                putExtra(com.itsaky.androidide.dialogs.FileEditorActivity.EXTRA_FOCUS_PASTE_STEP, true)
+                putExtra(FileEditorActivity.EXTRA_PREFILL_APP_NAME, pendingApp)
+                putExtra(FileEditorActivity.EXTRA_FOCUS_PASTE_STEP, true)
             }
             startActivity(intent)
         }

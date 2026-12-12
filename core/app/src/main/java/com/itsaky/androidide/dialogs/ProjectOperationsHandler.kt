@@ -68,8 +68,14 @@ class ProjectOperationsHandler(
      * can be applied directly without triggering the API workflow coordinator.
      */
     @Throws(IOException::class)
-    fun createNewProjectFromTemplateSync(appName: String, appDescription: String): File {
-        val projectDir = File(projectsBaseDir, appName)
+    fun createNewProjectFromTemplateSync(
+        appName: String,
+        appDescription: String,
+        targetBaseDir: File = projectsBaseDir,
+        enableDevBridge: Boolean = ProjectFileUtils.isDevBuildEnabled
+    ): File {
+        if (!targetBaseDir.exists()) targetBaseDir.mkdirs()
+        val projectDir = File(targetBaseDir, appName)
         if (projectDir.exists() && projectDir.isDirectory) {
             return projectDir
         }
@@ -81,7 +87,7 @@ class ProjectOperationsHandler(
             this.minSdk = 21
             this.targetSdk = 34
             this.language = "kotlin"
-            this.savePath = projectsBaseDir.absolutePath
+            this.savePath = targetBaseDir.absolutePath
         }
 
         val template: ProjectTemplate = basicActivityProject()
@@ -111,7 +117,7 @@ class ProjectOperationsHandler(
         ProjectFileUtils.configureDevBridgeInProject(
             projectDir = createdProjectDir,
             projectName = appName,
-            enableDevBridge = ProjectFileUtils.isDevBuildEnabled
+            enableDevBridge = enableDevBridge
         )
         return createdProjectDir
     }

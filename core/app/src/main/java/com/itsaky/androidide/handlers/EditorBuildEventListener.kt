@@ -74,7 +74,7 @@ class EditorBuildEventListener : GradleBuildService.EventListener {
       currentActivity.getString(if (isFirstBuild) string.preparing_first else string.preparing)
     )
 
-    if (isFirstBuild) {
+    if (isFirstBuild && !currentActivity.isCacheWarmupBuild) {
       currentActivity.showFirstBuildNotice()
     }
 
@@ -102,6 +102,12 @@ class EditorBuildEventListener : GradleBuildService.EventListener {
       if (currentActivity.isExportingShareableApk) {
         Log.i(TAG, "Clean shareable APK build succeeded. Opening share dialog.")
         currentActivity.handleShareableApkBuildSuccess(tasks)
+        return
+      }
+
+      if (currentActivity.isCacheWarmupBuild) {
+        Log.i(TAG, "Gradle disk-cache warm-up build succeeded. Skipping snapshot & install.")
+        currentActivity.handleCacheWarmupBuildSuccess()
         return
       }
 

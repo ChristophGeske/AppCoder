@@ -199,6 +199,68 @@
                                 android:textSize="13sp" />
                         </LinearLayout>
 
+                        <!-- Skippable, Resumable Post-Setup Gradle Disk-Cache Warm-Up -->
+                        <com.google.android.material.card.MaterialCardView
+                            android:id="@+id/card_cache_warmup"
+                            style="@style/Widget.AppCoder.Card"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginBottom="12dp"
+                            android:visibility="gone"
+                            app:cardBackgroundColor="@color/appcoder_primary_container"
+                            app:strokeColor="@color/appcoder_primary">
+
+                            <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:orientation="vertical"
+                                android:padding="14dp">
+
+                                <TextView
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:text="⚡ Speed Up Your First Real Build (1-Time)"
+                                    android:textColor="@color/appcoder_on_primary_container"
+                                    android:textSize="14sp"
+                                    android:textStyle="bold" />
+
+                                <TextView
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="4dp"
+                                    android:text="Downloads &amp; caches the standard Android dependencies on disk using a throwaway template (skips install) so your actual apps build in ~3 minutes instead of ~25. Safe to skip or resume anytime in ⚙ Settings."
+                                    android:textColor="@color/appcoder_on_primary_container"
+                                    android:textSize="12sp" />
+
+                                <LinearLayout
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="10dp"
+                                    android:orientation="horizontal">
+
+                                    <com.google.android.material.button.MaterialButton
+                                        android:id="@+id/btn_start_cache_warmup"
+                                        style="@style/Widget.AppCoder.Button.Primary"
+                                        android:layout_width="0dp"
+                                        android:layout_height="wrap_content"
+                                        android:layout_weight="1"
+                                        android:minHeight="42dp"
+                                        android:text="⚡ Warm Up Cache"
+                                        android:textSize="13sp" />
+
+                                    <com.google.android.material.button.MaterialButton
+                                        android:id="@+id/btn_dismiss_cache_warmup"
+                                        style="@style/Widget.AppCoder.Button.Text"
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:layout_marginStart="8dp"
+                                        android:text="Skip"
+                                        android:textColor="@color/appcoder_on_primary_container"
+                                        android:textSize="13sp" />
+                                </LinearLayout>
+                            </LinearLayout>
+                        </com.google.android.material.card.MaterialCardView>
+
                         <com.google.android.material.card.MaterialCardView
                             android:id="@+id/card_app_details"
                             style="@style/Widget.AppCoder.Card"
@@ -227,6 +289,14 @@
                                         android:textColor="@color/appcoder_on_surface"
                                         android:textSize="16sp"
                                         android:textStyle="bold" />
+
+                                    <com.google.android.material.button.MaterialButton
+                                        android:id="@+id/btn_browse_projects"
+                                        style="@style/Widget.AppCoder.Button.Text"
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:text="📂 Browse"
+                                        android:textSize="13sp" />
 
                                     <com.google.android.material.button.MaterialButton
                                         android:id="@+id/btn_new_app"
@@ -436,29 +506,70 @@
                                         android:textColor="@color/appcoder_on_surface" />
                                 </com.google.android.material.textfield.TextInputLayout>
 
+                                <TextView
+                                    android:id="@+id/tv_project_assets_summary"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="6dp"
+                                    android:textColor="@color/appcoder_primary"
+                                    android:textSize="12sp"
+                                    android:visibility="gone" />
+
                                 <LinearLayout
                                     android:layout_width="match_parent"
                                     android:layout_height="wrap_content"
                                     android:layout_marginTop="8dp"
-                                    android:gravity="end"
+                                    android:gravity="center_vertical"
                                     android:orientation="horizontal">
+
+                                    <com.google.android.material.button.MaterialButton
+                                        android:id="@+id/btn_voice_description"
+                                        style="@style/Widget.AppCoder.Button.Secondary"
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:minWidth="0dp"
+                                        android:minHeight="40dp"
+                                        android:paddingStart="10dp"
+                                        android:paddingEnd="10dp"
+                                        android:text="🎤 Voice"
+                                        android:textSize="12sp" />
+
+                                    <com.google.android.material.button.MaterialButton
+                                        android:id="@+id/btn_add_assets"
+                                        style="@style/Widget.AppCoder.Button.Secondary"
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:layout_marginStart="6dp"
+                                        android:minWidth="0dp"
+                                        android:minHeight="40dp"
+                                        android:paddingStart="10dp"
+                                        android:paddingEnd="10dp"
+                                        android:text="🖼 Assets"
+                                        android:textSize="12sp" />
+
+                                    <View
+                                        android:layout_width="0dp"
+                                        android:layout_height="1dp"
+                                        android:layout_weight="1" />
 
                                     <com.google.android.material.button.MaterialButton
                                         android:id="@+id/copy_description_button"
                                         style="@style/Widget.AppCoder.Button.Text"
                                         android:layout_width="wrap_content"
                                         android:layout_height="wrap_content"
+                                        android:minWidth="0dp"
                                         android:text="Copy"
-                                        android:textSize="13sp" />
+                                        android:textSize="12sp" />
 
                                     <com.google.android.material.button.MaterialButton
                                         android:id="@+id/btn_clear_description"
                                         style="@style/Widget.AppCoder.Button.Text"
                                         android:layout_width="wrap_content"
                                         android:layout_height="wrap_content"
+                                        android:minWidth="0dp"
                                         android:text="Clear"
                                         android:textColor="@color/appcoder_on_surface_variant"
-                                        android:textSize="13sp" />
+                                        android:textSize="12sp" />
                                 </LinearLayout>
 
                                 <com.google.android.material.button.MaterialButton

@@ -91,8 +91,23 @@ open class EditorHandlerActivity : ProjectHandlerActivity(), IEditorHandler {
 
   @Volatile
   private var wasBuildCancelledByUser = false
+  @Volatile
+  private var skipNextQuickRunInstall = false
   var isExportingShareableApk: Boolean = false
     private set
+
+  var isCacheWarmupBuild: Boolean = false
+    private set
+
+  private var hasShownWarmupPopup: Boolean = false
+
+  private var firstAutoBuildDialog: androidx.appcompat.app.AlertDialog? = null
+
+  fun consumeSkipNextInstall(): Boolean {
+    val shouldSkip = skipNextQuickRunInstall
+    skipNextQuickRunInstall = false
+    return shouldSkip
+  }
   private var exportShareableVersionKey: String? = null
   private var exportShareableAppName: String? = null
 
@@ -115,6 +130,7 @@ open class EditorHandlerActivity : ProjectHandlerActivity(), IEditorHandler {
     const val EXTRA_EXPORT_VERSION_KEY = "com.itsaky.androidide.EXPORT_VERSION_KEY"
     const val EXTRA_EXPORT_APP_NAME = "com.itsaky.androidide.EXPORT_APP_NAME"
     const val EXTRA_INSTALL_PENDING_APK = "com.itsaky.androidide.INSTALL_PENDING_APK"
+    const val EXTRA_IS_CACHE_WARMUP_BUILD = "com.itsaky.androidide.IS_CACHE_WARMUP_BUILD"
     private const val BUILD_READY_CHANNEL_ID = "appcoder_build_ready_install"
     private const val BUILD_READY_NOTIFICATION_ID = 4401
 
@@ -148,6 +164,7 @@ open class EditorHandlerActivity : ProjectHandlerActivity(), IEditorHandler {
   override fun provideEditorAt(index: Int): CodeEditorView? { return getEditorAtIndex(index) }
 
   override fun preDestroy() {
+    dismissFirstAutoBuildPopup()
     super.preDestroy()
     allowOpenedFilesCacheWrites.set(false)
     editorViewModel.removeAllFiles()
@@ -230,6 +247,12 @@ open class EditorHandlerActivity : ProjectHandlerActivity(), IEditorHandler {
       intent.removeExtra(EXTRA_EXPORT_SHAREABLE_APK)
     }
 
+    isCacheWarmupBuild = intent.getBooleanExtra(EXTRA_IS_CACHE_WARMUP_BUILD, false)
+    if (isCacheWarmupBuild) {
+      intent.removeExtra(EXTRA_IS_CACHE_WARMUP_BUILD)
+      hasShownWarmupPopup = false
+    }
+
     if (autoBuild) {
       intent.removeExtra(EXTRA_AUTO_BUILD_PROJECT)
       shouldAutoBuildOnInit = true
@@ -237,6 +260,10 @@ open class EditorHandlerActivity : ProjectHandlerActivity(), IEditorHandler {
       binding.root.post {
         setAiSplitState(AiSplitState.AI_COLLAPSED_LEFT)
         editorBottomSheet?.state = BottomSheetBehavior.STATE_EXPANDED
+        if (isCacheWarmupBuild && !hasShownWarmupPopup && !isFinishing && !isDestroyed) {
+          hasShownWarmupPopup = true
+          showFirstAutoBuildPopup()
+        }
       }
     } else {
       shouldAutoBuildOnInit = false
@@ -464,20 +491,36 @@ open class EditorHandlerActivity : ProjectHandlerActivity(), IEditorHandler {
     refreshAiSplitPanelText()
   }
 
-  private fun requestCancelCurrentBuild() {
+  fun markBuildCancelledByUser() {
+    val wasWarmup = isCacheWarmupBuild
+    wasBuildCancelledByUser = true
+    skipNextQuickRunInstall = false
     shouldAutoBuildOnInit = false
     pendingInstallAfterAutoBuild = false
     isExportingShareableApk = false
+    isCacheWarmupBuild = false
     AutoFixStateManager.disableAutoFixMode()
     updateAutoFixModeIndicator()
+    updateBuildButtonsVisualState(false)
+    if (wasWarmup) {
+      cleanupWarmupProjectDirAsync()
+    }
+  }
+
+  private fun requestCancelCurrentBuild() {
     try {
       val buildService = com.itsaky.androidide.lookup.Lookup.getDefault()
         .lookup(com.itsaky.androidide.projects.builder.BuildService.KEY_BUILD_SERVICE)
       if (buildService != null && buildService.isBuildInProgress) {
-        wasBuildCancelledByUser = true
+        markBuildCancelledByUser()
         buildService.cancelCurrentBuild()
         Toast.makeText(this, "Stopping build...", Toast.LENGTH_SHORT).show()
       } else {
+        shouldAutoBuildOnInit = false
+        pendingInstallAfterAutoBuild = false
+        isExportingShareableApk = false
+        AutoFixStateManager.disableAutoFixMode()
+        updateAutoFixModeIndicator()
         Toast.makeText(this, "No active build to stop.", Toast.LENGTH_SHORT).show()
       }
     } catch (e: Throwable) {
@@ -662,6 +705,24 @@ open class EditorHandlerActivity : ProjectHandlerActivity(), IEditorHandler {
       updateBuildButtonsVisualState(false)
       runOnUiThread {
         Toast.makeText(this, "Build cancelled.", Toast.LENGTH_SHORT).show()
+      }
+      return
+    }
+
+    if (isCacheWarmupBuild) {
+      dismissFirstAutoBuildPopup()
+      isCacheWarmupBuild = false
+      shouldAutoBuildOnInit = false
+      pendingInstallAfterAutoBuild = false
+      allowOpenedFilesCacheWrites.set(false)
+      cleanupWarmupProjectDirAsync()
+      runOnUiThread {
+        Toast.makeText(
+          this,
+          "Cache warm-up did not finish — you can retry anytime from Project Hub or ⚙ Settings.",
+          Toast.LENGTH_LONG
+        ).show()
+        finish()
       }
       return
     }
@@ -935,51 +996,52 @@ open class EditorHandlerActivity : ProjectHandlerActivity(), IEditorHandler {
       ?: apks.maxByOrNull { it.lastModified() }
   }
 
-  fun handleAutoFixBuildSuccess(tasks: List<String?>) {
-    val wasAssemblyTask = tasks.any { it?.contains("assemble", ignoreCase = true) == true }
+  fun installBuiltApkWithBackgroundSupport(apkFile: File) {
+    runOnUiThread {
+      if (!apkFile.exists()) {
+        Toast.makeText(this, "Build OK, but couldn't find APK to install.", Toast.LENGTH_LONG).show()
+        return@runOnUiThread
+      }
 
-    if (wasAssemblyTask && (AutoFixStateManager.isAutoFixModeGloballyActive || shouldAutoBuildOnInit || pendingInstallAfterAutoBuild)) {
       shouldAutoBuildOnInit = false
       pendingInstallAfterAutoBuild = false
+      AutoFixStateManager.disableAutoFixMode()
+      updateAutoFixModeIndicator()
 
-      lifecycleScope.launch {
-        val apkFile = findApk()
-        AutoFixStateManager.disableAutoFixMode()
-        updateAutoFixModeIndicator()
-
-        if (apkFile == null) {
-          Toast.makeText(this@EditorHandlerActivity, "Build OK, but couldn't find APK to install.", Toast.LENGTH_LONG).show()
-          return@launch
-        }
-
-        val isInForeground = lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
-        if (isInForeground) {
-          pendingApkToInstall = null
-          cancelBuildReadyInstallNotification()
-          Toast.makeText(this@EditorHandlerActivity, "Build successful! Installing app...", Toast.LENGTH_SHORT).show()
-          installApk(apkFile)
-          return@launch
-        }
-
-        // AppCoder läuft im Hintergrund:
-        val canPopOverOtherApps = android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q ||
-                android.provider.Settings.canDrawOverlays(this@EditorHandlerActivity)
-
-        if (canPopOverOtherApps) {
-          // Mit Overlay-Freigabe erlaubt Android den sofortigen Start des Installers über anderen Apps
-          pendingApkToInstall = null
-          showBuildReadyInstallNotification(apkFile, alreadyTriggeredOverlay = true)
-          try {
-            installApk(apkFile)
-          } catch (_: Throwable) {
-            pendingApkToInstall = apkFile
-          }
-        } else {
-          // Ohne Overlay-Freigabe: Heads-Up-Banner anzeigen & APK für onResume() vormerken (kein 2. Build nötig)
-          pendingApkToInstall = apkFile
-          showBuildReadyInstallNotification(apkFile, alreadyTriggeredOverlay = false)
-        }
+      val isInForeground = lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
+      if (isInForeground) {
+        pendingApkToInstall = null
+        cancelBuildReadyInstallNotification()
+        Toast.makeText(this, "Build successful! Installing app...", Toast.LENGTH_SHORT).show()
+        installApk(apkFile)
+        return@runOnUiThread
       }
+
+      val canPopOverOtherApps = android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q ||
+              android.provider.Settings.canDrawOverlays(this)
+
+      if (canPopOverOtherApps) {
+        pendingApkToInstall = null
+        showBuildReadyInstallNotification(apkFile, alreadyTriggeredOverlay = true)
+        try {
+          installApk(apkFile)
+        } catch (_: Throwable) {
+          pendingApkToInstall = apkFile
+        }
+      } else {
+        pendingApkToInstall = apkFile
+        showBuildReadyInstallNotification(apkFile, alreadyTriggeredOverlay = false)
+      }
+    }
+  }
+
+  fun handleAutoFixBuildSuccess(tasks: List<String?>) {
+    val wasAssemblyTask = tasks.any { it?.contains("assemble", ignoreCase = true) == true }
+    if (wasAssemblyTask) {
+      shouldAutoBuildOnInit = false
+      pendingInstallAfterAutoBuild = false
+      AutoFixStateManager.disableAutoFixMode()
+      updateAutoFixModeIndicator()
     }
   }
 
@@ -1050,6 +1112,7 @@ open class EditorHandlerActivity : ProjectHandlerActivity(), IEditorHandler {
    * and opens the Share/Download dialog.
    */
   fun handleShareableApkBuildSuccess(tasks: List<String?>) {
+    skipNextQuickRunInstall = true
     isExportingShareableApk = false
     shouldAutoBuildOnInit = false
 
@@ -1091,6 +1154,100 @@ open class EditorHandlerActivity : ProjectHandlerActivity(), IEditorHandler {
         versionKey = versionKey
       )
     }
+  }
+
+  fun handleCacheWarmupBuildSuccess() {
+    dismissFirstAutoBuildPopup()
+    skipNextQuickRunInstall = true
+    isCacheWarmupBuild = false
+    shouldAutoBuildOnInit = false
+    pendingInstallAfterAutoBuild = false
+    allowOpenedFilesCacheWrites.set(false)
+
+    val settings = com.itsaky.androidide.dialogs.ai.AppCoderSettingsStore(this)
+    settings.gradleCacheWarmedUp = true
+    settings.gradleCacheWarmupDismissed = true
+
+    lifecycleScope.launch {
+      cleanupWarmupProjectDirNow()
+      Toast.makeText(
+        this@EditorHandlerActivity,
+        "⚡ Initial build cache ready! You can now build your first app.",
+        Toast.LENGTH_LONG
+      ).show()
+      startActivity(
+        FileEditorActivity.newIntent(
+          this@EditorHandlerActivity,
+          com.itsaky.androidide.utils.Environment.PROJECTS_DIR.absolutePath
+        )
+      )
+      finish()
+    }
+  }
+
+  private fun dismissFirstAutoBuildPopup() {
+    runOnUiThread {
+      runCatching { firstAutoBuildDialog?.dismiss() }
+      firstAutoBuildDialog = null
+    }
+  }
+
+  private fun showFirstAutoBuildPopup() {
+    if (firstAutoBuildDialog?.isShowing == true) return
+    firstAutoBuildDialog = DialogUtils.newMaterialDialogBuilder(this)
+      .setTitle("⚡ First Automated Build Running")
+      .setMessage(
+        "This is the first automated build to download and cache Android build tools & dependencies on your phone (this first run can take several minutes — keep an internet connection active).\n\n" +
+                "• Nothing will be installed and the temporary project deletes itself automatically.\n" +
+                "• You can stop it if you want to build your own app first, but we recommend letting this initial build run through to speed up the first build you do yourself.\n" +
+                "• This popup closes automatically when the recommended build is finished."
+      )
+      .setPositiveButton("Let It Run (Recommended)") { dialog, _ ->
+        dialog.dismiss()
+        firstAutoBuildDialog = null
+      }
+      .setNegativeButton("Stop & Build Your Own App") { dialog, _ ->
+        dialog.dismiss()
+        firstAutoBuildDialog = null
+        val settings = com.itsaky.androidide.dialogs.ai.AppCoderSettingsStore(this)
+        settings.gradleCacheWarmupDismissed = true
+        initializingFuture?.cancel(true)
+        initializingFuture = null
+        try {
+          com.itsaky.androidide.lookup.Lookup.getDefault()
+            .lookup(com.itsaky.androidide.projects.builder.BuildService.KEY_BUILD_SERVICE)
+            ?.cancelCurrentBuild()
+        } catch (_: Throwable) {}
+        markBuildCancelledByUser()
+        startActivity(
+          FileEditorActivity.newIntent(
+            this,
+            com.itsaky.androidide.utils.Environment.PROJECTS_DIR.absolutePath
+          )
+        )
+        finish()
+      }
+      .setOnDismissListener {
+        firstAutoBuildDialog = null
+      }
+      .setCancelable(true)
+      .show()
+  }
+
+  private fun cleanupWarmupProjectDirAsync() {
+    lifecycleScope.launch(Dispatchers.IO) {
+      cleanupWarmupProjectDirNow()
+    }
+  }
+
+  private suspend fun cleanupWarmupProjectDirNow() = withContext(Dispatchers.IO) {
+    try {
+      val currentDir = ProjectManagerImpl.getInstance().projectDir
+      val parent = currentDir.parentFile
+      if (parent != null && parent.name == ".appcoder_warmup") {
+        parent.deleteRecursively()
+      }
+    } catch (_: Throwable) {}
   }
 
   /**
@@ -1220,6 +1377,14 @@ open class EditorHandlerActivity : ProjectHandlerActivity(), IEditorHandler {
     super.onNewIntent(intent)
     setIntent(intent)
     handleIntentExtras(intent)
+
+    if (isCacheWarmupBuild) {
+      hasTriggeredInitialAutoBuild = false
+      shouldAutoBuildOnInit = true
+      shouldInitialize = true
+      initializeProject()
+      return
+    }
     // If the project is already initialized and a new auto-build request came in, run immediately
     if (shouldAutoBuildOnInit && !hasTriggeredInitialAutoBuild && !editorViewModel.isInitializing) {
       hasTriggeredInitialAutoBuild = true
@@ -1243,6 +1408,28 @@ open class EditorHandlerActivity : ProjectHandlerActivity(), IEditorHandler {
 
   override fun postProjectInit(isSuccessful: Boolean, failure: TaskExecutionResult.Failure?) {
     super.postProjectInit(isSuccessful, failure)
+    if (!isSuccessful && isCacheWarmupBuild) {
+      dismissFirstAutoBuildPopup()
+      isCacheWarmupBuild = false
+      shouldAutoBuildOnInit = false
+      pendingInstallAfterAutoBuild = false
+      allowOpenedFilesCacheWrites.set(false)
+      cleanupWarmupProjectDirAsync()
+      Toast.makeText(
+        this,
+        "Initial build setup did not finish — opening AppCoder AI. You can retry anytime in ⚙ Settings.",
+        Toast.LENGTH_LONG
+      ).show()
+      startActivity(
+        FileEditorActivity.newIntent(
+          this,
+          com.itsaky.androidide.utils.Environment.PROJECTS_DIR.absolutePath
+        )
+      )
+      finish()
+      return
+    }
+
     if (isSuccessful && shouldAutoBuildOnInit && !hasTriggeredInitialAutoBuild) {
       hasTriggeredInitialAutoBuild = true
       shouldAutoBuildOnInit = false

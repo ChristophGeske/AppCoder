@@ -2,7 +2,6 @@
 package com.itsaky.androidide.dialogs
 
 import android.util.Log
-import com.itsaky.androidide.dialogs.ai.AiModelCatalog
 import com.itsaky.androidide.dialogs.ai.AiPayloadHelper
 import okhttp3.Call
 import okhttp3.Callback
@@ -16,6 +15,7 @@ import java.io.IOException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
+import com.itsaky.androidide.dialogs.ai.AiModelCatalog
 
 data class AiCodePatch(
     val search: String,
@@ -44,7 +44,9 @@ data class FileModifications(
     val requestMoreFiles: List<String> = emptyList(),
     val conclusion: String?,
     val hasMore: Boolean = false,
-    val remainingFiles: List<String> = emptyList()
+    val remainingFiles: List<String> = emptyList(),
+    val assetsToDownload: List<com.itsaky.androidide.dialogs.ai.AssetDownloadRequest> = emptyList(),
+    val requestUserAssets: com.itsaky.androidide.dialogs.ai.UserAssetRequest? = null
 )
 
 data class DowngradeData(
@@ -105,6 +107,49 @@ class GeminiHelper(
             val base = (2000L shl attempt).coerceAtMost(20000L)
             val jitter = kotlin.random.Random.Default.nextLong(0L, 400L)
             return base + jitter
+        }
+
+        fun classifyHttpFailureReason(code: Int, detail: String): String {
+            val d = detail.lowercase()
+            return when (code) {
+                429 -> {
+                    val isQuota = d.contains("quota") || d.contains("billing") ||
+                            d.contains("exhausted") || d.contains("credit") || d.contains("limit exceeded")
+                    if (isQuota) "API Quota Exhausted" else "Rate Limit Reached"
+                }
+                502, 503, 504, 529 -> "Temporary Server Overload (NOT a quota limit)"
+                401, 403 -> "Authentication / API Key Error"
+                404 -> "Model Endpoint Unavailable"
+                else -> "API Error (HTTP $code)"
+            }
+        }
+
+        fun formatHttpError(modelId: String, code: Int, detail: String): String {
+            val reason = classifyHttpFailureReason(code, detail)
+            val advice = when (code) {
+                429 -> {
+                    val isQuota = reason.contains("Quota", ignoreCase = true)
+                    if (isQuota) {
+                        "Your free or billing quota for '$modelId' is exhausted. Switch to another model, wait for quota reset, or use AI Chat Mode (free with your chat app)."
+                    } else {
+                        "Too many requests sent in a short time. Wait ~1 minute and try again, or switch models."
+                    }
+                }
+                502, 503, 504, 529 ->
+                    "The provider's API servers are temporarily overloaded — this is NOT your rate limit or quota. Try again in a few minutes or pick another model."
+                401, 403 ->
+                    "Check your API key and permissions for '$modelId' in ⚙ Settings."
+                404 ->
+                    "Model '$modelId' was not found on this provider's endpoint. Refresh live models in ⚙ Settings."
+                else ->
+                    "Request to '$modelId' failed."
+            }
+            val cleanDetail = detail.trim().take(600)
+            return if (cleanDetail.isNotBlank()) {
+                "$reason ($modelId, HTTP $code)\n$advice\n\nProvider details: $cleanDetail"
+            } else {
+                "$reason ($modelId, HTTP $code)\n$advice"
+            }
         }
     }
 
@@ -275,11 +320,7 @@ class GeminiHelper(
                             val isQuotaOrOverloadOrNotFound = code == 429 || code == 503 || code == 404
                             val resolvedProvider = AiModelCatalog.resolveProviderForModel(modelId, currentProvider)
                             if (isQuotaOrOverloadOrNotFound && allowDowngradePrompt && resolvedProvider == PROVIDER_GOOGLE) {
-                                val reason = when (code) {
-                                    429 -> "Quota reached"
-                                    404 -> "Model endpoint unavailable"
-                                    else -> "Server overloaded"
-                                }
+                                val reason = classifyHttpFailureReason(code, detail)
                                 val chain = AiModelCatalog.GEMINI_FALLBACK_CHAIN
                                 val staticIndex = chain.indexOfFirst { modelId.equals(it, ignoreCase = true) }
                                 val nextModel = when {
@@ -301,8 +342,9 @@ class GeminiHelper(
 
                             if (RETRYABLE_HTTP_CODES.contains(code) && attempt < MAX_HTTP_RETRIES) {
                                 val delay = backoffDelayMs(attempt)
+                                val retryReason = classifyHttpFailureReason(code, detail)
                                 uiThreadExecutor {
-                                    retryLogger?.invoke("⏳ Server busy (HTTP $code on $modelId). Retrying in ${delay / 1000}s (Attempt ${attempt + 1}/$MAX_HTTP_RETRIES)...\n")
+                                    retryLogger?.invoke("⏳ $retryReason (HTTP $code on $modelId). Retrying in ${delay / 1000}s (Attempt ${attempt + 1}/$MAX_HTTP_RETRIES)...\n")
                                 }
                                 Thread {
                                     try { Thread.sleep(delay) } catch (_: InterruptedException) {}
@@ -314,7 +356,7 @@ class GeminiHelper(
                             }
 
                             activeCall = null
-                            uiThreadExecutor { reportError("API Error ($modelId, HTTP $code): $detail", null) }
+                            uiThreadExecutor { reportError(formatHttpError(modelId, code, detail), null) }
                             return
                         }
 

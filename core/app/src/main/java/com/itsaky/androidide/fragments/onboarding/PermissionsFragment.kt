@@ -125,6 +125,11 @@ class PermissionsFragment : OnboardingMultiActionFragment(), SlidePolicy {
       this::requestPermission).also { this.adapter = it }
   }
 
+  override fun onResume() {
+    super.onResume()
+    onPermissionsUpdated()
+  }
+
   private fun onPermissionsUpdated() {
     permissions.forEach { it.isGranted = isPermissionGranted(requireContext(), it.permission) }
     recyclerView?.adapter = createAdapter()

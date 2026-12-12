@@ -49,6 +49,7 @@ class FileEditorBrowserFlowController(
     private val onRefreshActionState: () -> Unit,
     private val onStartFullAuto: () -> Unit,
     private val onFinishWithResult: (Intent) -> Unit,
+    private val onRequestPickUserAssets: (UserAssetRequest, (List<android.net.Uri>) -> Unit) -> Unit,
     private val setProgrammaticSync: (Boolean) -> Unit
 ) {
     private val fetchedModelList = mutableListOf<String>()
@@ -623,6 +624,9 @@ class FileEditorBrowserFlowController(
                     updatePasteErrorFixUi()
                     onHideBanner()
                 }
+            },
+            onUserAssetsRequested = { _, assetReq ->
+                handleLlmUserAssetsRequest(appName, versionKey, description, assetReq)
             }
         ) { failure ->
             val errMsg = "${failure.userTitle}\n\n${failure.userMessage}"
@@ -652,5 +656,89 @@ class FileEditorBrowserFlowController(
                 .setNegativeButton("Close", null)
                 .show()
         }
+    }
+    private fun handleLlmUserAssetsRequest(
+        appName: String,
+        versionKey: String,
+        appDescription: String,
+        request: UserAssetRequest
+    ) {
+        val visualNote = if (request.includeImagesForModel) {
+            "\n\nThe AI also asked to see the selected images visually, so after picking them you'll get a 1-tap Share button to send them into your chat."
+        } else {
+            "\n\nAppCoder will bundle them directly into your project and give the AI their exact R.drawable / file names (saving tokens)."
+        }
+
+        MaterialAlertDialogBuilder(activity)
+            .setTitle("🖼 AI Requests Your Images / Files")
+            .setMessage("${request.prompt}$visualNote")
+            .setPositiveButton("Pick from Gallery / Files") { _, _ ->
+                onRequestPickUserAssets(request) { uris ->
+                    if (uris.isEmpty()) {
+                        Toast.makeText(activity, "No files selected.", Toast.LENGTH_SHORT).show()
+                        return@onRequestPickUserAssets
+                    }
+                    viewModel.importUserAssetsAsync(
+                        appName = appName,
+                        appDescription = appDescription,
+                        uris = uris,
+                        targetDir = request.targetDir
+                    ) { projectDir, savedFiles ->
+                        if (savedFiles.isEmpty()) {
+                            Toast.makeText(activity, "Could not import the selected files.", Toast.LENGTH_LONG).show()
+                            return@importUserAssetsAsync
+                        }
+
+                        val replyPrompt = AssetManagerHelper.buildUserAssetsFulfillmentPrompt(
+                            projectDir = projectDir,
+                            savedFiles = savedFiles,
+                            request = request
+                        )
+                        val provider = settings.browserProvider
+                        settings.markExternalChatHandoff(appName, versionKey)
+                        projectControllerProvider().setPastedResponseInActiveSlot("")
+                        spotlightProvider().apply(SpotlightStep.PASTE_OUTPUT)
+
+                        if (request.includeImagesForModel) {
+                            BrowserAiBridge.copyToClipboard(activity, "AppCoder Asset Reply", replyPrompt)
+                            MaterialAlertDialogBuilder(activity)
+                                .setTitle("✅ ${savedFiles.size} Asset(s) Added")
+                                .setMessage(
+                                    "The asset names reply is already copied to your clipboard.\n\n" +
+                                            "Tap 'Share Images to Chat' to attach the pictures to ${provider.displayName}, then paste the copied message."
+                                )
+                                .setPositiveButton("📤 Share Images to Chat") { _, _ ->
+                                    AssetManagerHelper.shareFilesToExternalChat(activity, savedFiles)
+                                }
+                                .setNeutralButton(
+                                    if (provider.isCopyOnly) "OK" else "Open ${provider.shortName} (Text Only)"
+                                ) { _, _ ->
+                                    if (!provider.isCopyOnly) {
+                                        BrowserAiBridge.copyPromptAndOpenBrowser(
+                                            context = activity,
+                                            provider = provider,
+                                            promptText = replyPrompt,
+                                            preferExistingThread = true
+                                        )
+                                    }
+                                }
+                                .show()
+                        } else {
+                            BrowserAiBridge.copyPromptAndOpenBrowser(
+                                context = activity,
+                                provider = provider,
+                                promptText = replyPrompt,
+                                preferExistingThread = true
+                            )
+                            onShowBanner(
+                                "${savedFiles.size} Asset(s) Bundled",
+                                "Exact resource names copied! Paste into your ${provider.displayName} thread, then paste the AI's code below."
+                            )
+                        }
+                    }
+                }
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
     }
 }

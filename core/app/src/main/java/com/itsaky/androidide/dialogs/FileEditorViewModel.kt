@@ -193,6 +193,16 @@ class FileEditorViewModel(application: Application) : AndroidViewModel(applicati
         runOnMainThread {
             try {
                 BrowserAiBridge.ensureAndroid14LogSenderPermissions(projectDir)
+
+                val staticCheck = com.itsaky.androidide.dialogs.ai.PreBuildStaticValidator.validate(projectDir)
+                if (!staticCheck.isValid) {
+                    val report = staticCheck.formatErrorReport()
+                    val baseName = projectDir.name.substringBeforeLast("_v")
+                    settingsStore.markTempFailedVersion(baseName, report)
+                    handleViewModelError(report, null)
+                    return@runOnMainThread
+                }
+
                 AppVersionStore.registerPendingBuild(projectDir)
                 com.itsaky.androidide.projects.IProjectManager.getInstance().openProject(projectDir)
 
@@ -612,6 +622,43 @@ class FileEditorViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    fun importUserAssetsAsync(
+        appName: String,
+        appDescription: String,
+        uris: List<android.net.Uri>,
+        targetDir: String = "app/src/main/res/drawable",
+        onDone: (projectDir: File, savedFiles: List<File>) -> Unit
+    ) {
+        if (projectsBaseDir == null) {
+            projectsBaseDir = Environment.PROJECTS_DIR
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val projectDir = if (projectOperationsHandler.projectExists(appName)) {
+                    File(projectsBaseDir!!, appName)
+                } else {
+                    projectOperationsHandler.createNewProjectFromTemplateSync(appName, appDescription)
+                }
+                val saved = com.itsaky.androidide.dialogs.ai.AssetManagerHelper.importUserUrisToProject(
+                    context = getApplication<Application>().applicationContext,
+                    projectDir = projectDir,
+                    uris = uris,
+                    requestedTargetDir = targetDir
+                )
+                if (saved.isNotEmpty()) {
+                    runCatching { File(projectDir, ".appcoder_needs_snapshot").writeText("assets") }
+                    appendToViewModelLog("🖼 Imported ${saved.size} user asset(s) into $appName.\n")
+                }
+                loadExistingProjectNames()
+                withContext(Dispatchers.Main) {
+                    onDone(projectDir, saved)
+                }
+            } catch (e: Exception) {
+                handleViewModelError("Failed to import selected assets: ${e.message}", e)
+            }
+        }
+    }
+
     fun applyBrowserPastedResponse(
         appName: String,
         versionKey: String,
@@ -620,6 +667,7 @@ class FileEditorViewModel(application: Application) : AndroidViewModel(applicati
         rawResponse: String,
         autoBuildAfterFinalBatch: Boolean = true,
         onBatchApplied: (batchNumber: Int, hasMore: Boolean, remainingFiles: List<String>) -> Unit = { _, _, _ -> },
+        onUserAssetsRequested: (projectDir: File, request: com.itsaky.androidide.dialogs.ai.UserAssetRequest) -> Unit = { _, _ -> },
         onValidationFailure: (BrowserAiBridge.ParseResult.Failure) -> Unit
     ) {
         if (projectsBaseDir == null) {
@@ -648,7 +696,7 @@ class FileEditorViewModel(application: Application) : AndroidViewModel(applicati
                 }
                 appendToViewModelLog(
                     "\n=== [CONTENT RECEIVED / LLM RESULT] Browser Batch #$thisBatchNumber (${settingsStore.browserProvider.displayName}) ===\n" +
-                            "Parsed ${mods.filesToWrite.size} file write(s), ${mods.filesToPatch.size} patch set(s), ${mods.filesToDelete.size} deletion(s). hasMore=${mods.hasMore}\n" +
+                            "Parsed ${mods.filesToWrite.size} file write(s), ${mods.filesToPatch.size} patch set(s), ${mods.filesToDelete.size} deletion(s), ${mods.assetsToDownload.size} download(s). hasMore=${mods.hasMore}\n" +
                             "=== [END CONTENT RECEIVED / LLM RESULT] ===\n"
                 )
 
@@ -678,13 +726,33 @@ class FileEditorViewModel(application: Application) : AndroidViewModel(applicati
                         currentProjectDirBridge = projectDir
                         ProjectFileUtils.saveProjectMeta(projectDir, appName, appDescription)
 
-                        ProjectFileUtils.processFileChangesAndDeletions(
-                            projectDir = projectDir,
-                            filesToWrite = mods.filesToWrite,
-                            filesToPatch = mods.filesToPatch,
-                            filesToDelete = mods.filesToDelete,
-                            logAppender = { msg -> appendToLogBridge(msg) }
-                        ) { writeOk, writeErr, delOk, delErr ->
+                        // 1. Download any online assets requested by the LLM (silent on success; fail-only feedback)
+                        var downloadedCount = 0
+                        if (mods.assetsToDownload.isNotEmpty()) {
+                            appendToViewModelLog("🌐 Downloading ${mods.assetsToDownload.size} online asset(s)...\n")
+                            val dlResult = com.itsaky.androidide.dialogs.ai.AssetManagerHelper.downloadAssets(
+                                projectDir = projectDir,
+                                requests = mods.assetsToDownload
+                            )
+                            downloadedCount = dlResult.succeededPaths.size
+                            if (downloadedCount > 0) {
+                                runCatching { File(projectDir, ".appcoder_needs_snapshot").writeText("assets") }
+                                appendToViewModelLog("✅ Downloaded $downloadedCount asset(s): ${dlResult.succeededPaths.joinToString(", ")}\n")
+                            }
+                            if (dlResult.failures.isNotEmpty()) {
+                                val failReport = com.itsaky.androidide.dialogs.ai.AssetManagerHelper.formatFailuresForLlm(
+                                    failures = dlResult.failures,
+                                    succeededPaths = dlResult.succeededPaths
+                                )
+                                settingsStore.markTempFailedVersion(appName, failReport)
+                                handleViewModelError(failReport, null)
+                                return@launch
+                            }
+                        }
+
+                        // 2. Apply any code writes/patches/deletions
+                        val hasCodeOps = mods.filesToWrite.isNotEmpty() || mods.filesToPatch.isNotEmpty() || mods.filesToDelete.isNotEmpty()
+                        val finishAfterCodeOps: (Int, Int, Int, Int) -> Unit = { writeOk, writeErr, delOk, delErr ->
                             loadExistingProjectNames()
                             val touchedNow = (mods.filesToWrite.keys + mods.filesToPatch.keys).distinct()
                             val allAppliedSoFar = ((prevBatch?.appliedFilesSoFar ?: emptyList()) + touchedNow).distinct()
@@ -699,7 +767,14 @@ class FileEditorViewModel(application: Application) : AndroidViewModel(applicati
                                 runCatching { File(projectDir, ".appcoder_needs_snapshot").writeText("browser") }
                             }
 
-                            if (mods.hasMore) {
+                            val userAssetReq = mods.requestUserAssets
+                            if (userAssetReq != null) {
+                                updateViewModelState(AiWorkflowState.IDLE)
+                                runOnMainThread {
+                                    _statusText.value = "AI requested images/files from your device."
+                                    onUserAssetsRequested(projectDir, userAssetReq)
+                                }
+                            } else if (mods.hasMore) {
                                 val updatedOutputs = (prevBatch?.batchOutputs ?: emptyList()) + rawResponse
                                 val nextState = BrowserBatchState(
                                     appName = appName,
@@ -726,7 +801,7 @@ class FileEditorViewModel(application: Application) : AndroidViewModel(applicati
                                     mods.conclusion
                                         ?: "Completed in $thisBatchNumber batch(es): applied ${allAppliedSoFar.size} file(s)."
                                 )
-                                if (writeOk == 0 && delOk == 0) {
+                                if (writeOk == 0 && delOk == 0 && downloadedCount == 0) {
                                     val failMsg = if (writeErr > 0) {
                                         "Could not apply the pasted changes ($writeErr file write/patch error(s)). Ask the model to resend the COMPLETE fixed file(s) using ===FILE: path=== ... ===END_FILE=== (no partial patches)."
                                     } else {
@@ -743,6 +818,19 @@ class FileEditorViewModel(application: Application) : AndroidViewModel(applicati
                                     }
                                 }
                             }
+                        }
+
+                        if (hasCodeOps) {
+                            ProjectFileUtils.processFileChangesAndDeletions(
+                                projectDir = projectDir,
+                                filesToWrite = mods.filesToWrite,
+                                filesToPatch = mods.filesToPatch,
+                                filesToDelete = mods.filesToDelete,
+                                logAppender = { msg -> appendToLogBridge(msg) },
+                                onComplete = finishAfterCodeOps
+                            )
+                        } else {
+                            finishAfterCodeOps(0, 0, 0, 0)
                         }
                     } catch (e: Exception) {
                         handleViewModelError("Failed to apply browser output: ${e.message}", e)
@@ -1063,6 +1151,51 @@ class FileEditorViewModel(application: Application) : AndroidViewModel(applicati
                 } catch (e: Exception) {
                     handleViewModelError("Failed to start shareable APK build: ${e.message}", e)
                 }
+            }
+        }
+    }
+
+    /**
+     * Compiles a throwaway BasicActivity template inside a hidden `.appcoder_warmup` directory
+     * to populate ~/.gradle/caches on disk. Skips APK installation and deletes the throwaway
+     * directory automatically when done or cancelled.
+     */
+    fun startGradleCacheWarmup() {
+        val baseDir = projectsBaseDir ?: Environment.PROJECTS_DIR
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val warmupRoot = File(baseDir, ".appcoder_warmup")
+                if (warmupRoot.exists()) warmupRoot.deleteRecursively()
+                warmupRoot.mkdirs()
+
+                val warmupProjectDir = projectOperationsHandler.createNewProjectFromTemplateSync(
+                    appName = "WarmupCacheApp",
+                    appDescription = "Temporary Gradle dependency cache warm-up project",
+                    targetBaseDir = warmupRoot,
+                    enableDevBridge = false
+                )
+
+                runOnMainThread {
+                    try {
+                        com.itsaky.androidide.projects.IProjectManager.getInstance().openProject(warmupProjectDir)
+                        val appCtx = getApplication<Application>().applicationContext
+                        val intent = android.content.Intent(
+                            appCtx,
+                            com.itsaky.androidide.activities.editor.EditorActivityKt::class.java
+                        ).apply {
+                            putExtra(com.itsaky.androidide.activities.editor.EditorActivityKt.EXTRA_AUTO_BUILD_PROJECT, true)
+                            putExtra(com.itsaky.androidide.activities.editor.EditorHandlerActivity.EXTRA_IS_CACHE_WARMUP_BUILD, true)
+                            addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                        }
+                        appCtx.startActivity(intent)
+                        appendToViewModelLog("⚡ Started Gradle disk-cache warm-up (throwaway template, install skipped).\n")
+                    } catch (e: Exception) {
+                        warmupRoot.deleteRecursively()
+                        handleViewModelError("Failed to launch cache warm-up build: ${e.message}", e)
+                    }
+                }
+            } catch (e: Exception) {
+                handleViewModelError("Failed to prepare cache warm-up template: ${e.message}", e)
             }
         }
     }

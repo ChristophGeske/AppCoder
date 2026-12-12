@@ -16,7 +16,9 @@ class GeminiHelperTest {
         geminiHelper = GeminiHelper(
             apiKeyProvider = { "" },
             errorHandlerCallback = { _, _ -> },
-            uiThreadExecutor = { block -> block() }
+            uiThreadExecutor = { block -> block() },
+            onDowngradeSuggested = { },
+            onRequestFired = { }
         )
     }
 
@@ -112,5 +114,18 @@ class GeminiHelperTest {
 
         // --- ASSERT ---
         assertEquals("{\"arg1\": \"value1\"}", extractedText)
+    }
+
+    @Test
+    fun `formatHttpError distinguishes 503 server overload from 429 quota limit`() {
+        val overload = GeminiHelper.formatHttpError("gemini-3.8-flash", 503, "The model is overloaded")
+        assert(overload.contains("Temporary Server Overload"))
+        assert(overload.contains("NOT your rate limit or quota"))
+
+        val quota = GeminiHelper.formatHttpError("gemini-3.8-flash", 429, "Resource has been exhausted (quota)")
+        assert(quota.contains("API Quota Exhausted"))
+
+        val rateLimit = GeminiHelper.formatHttpError("gemini-3.8-flash", 429, "Too many requests per minute")
+        assert(rateLimit.contains("Rate Limit Reached"))
     }
 }

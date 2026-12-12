@@ -104,6 +104,7 @@ class FileEditorIntentHandler(
         val appKey = projectController.activeAppKey.ifBlank { prefillApp ?: "Your App" }
 
         if (isCrash) {
+            com.itsaky.androidide.services.DevBridgeReportReceiver.cancelCrashNotification(context)
             projectController.setPendingRuntimeLogcat(null)
             val crashHeadline = crashStack.lines().firstOrNull { it.isNotBlank() }?.take(120) ?: "Unhandled runtime exception"
             val crashText = buildString {

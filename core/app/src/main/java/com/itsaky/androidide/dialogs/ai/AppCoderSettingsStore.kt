@@ -122,7 +122,12 @@ enum class BatchSizePreset(
     )
 }
 
-class AppCoderSettingsStore(context: Context) {
+class AppCoderSettingsStore internal constructor(
+    private val prefs: SharedPreferences
+) {
+    constructor(context: Context) : this(
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    )
 
     companion object {
         const val PREFS_NAME = "GeminiPrefs_AppCoder_VM"
@@ -165,10 +170,26 @@ class AppCoderSettingsStore(context: Context) {
         private const val KEY_FREE_MODELS_ONLY = "appcoder_free_models_only"
         private const val KEY_AUTO_DOWNGRADE = "appcoder_auto_downgrade"
         private const val KEY_AUTO_FIX = "appcoder_auto_fix"
-    }
+        private const val KEY_GRADLE_CACHE_WARMED_UP = "appcoder_gradle_cache_warmed_up"
+        private const val KEY_GRADLE_CACHE_WARMUP_DISMISSED = "appcoder_gradle_cache_warmup_dismissed"
+        private const val KEY_PROJECT_SORT_ORDER = "appcoder_project_sort_order"
 
-    private val prefs: SharedPreferences =
-        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        private const val KEY_PERMISSIONS_FLOW_DONE = "appcoder_permissions_flow_done"
+        private const val PREFIX_PERM_PROMPTED = "ac_perm_prompted_"
+        private const val KEY_AUTO_WARMUP_TRIGGERED_ONCE = "appcoder_auto_warmup_triggered_once"
+        private const val KEY_LAST_SEEN_APP_VERSION = "appcoder_last_seen_app_version"
+        private const val KEY_PENDING_WHATS_NEW_VERSION = "appcoder_pending_whats_new_ver"
+        private const val KEY_PENDING_WHATS_NEW_NOTES = "appcoder_pending_whats_new_notes"
+        private const val KEY_LAST_INSTALLED_RELEASE_NOTES = "appcoder_last_installed_release_notes"
+        private const val KEY_SKIPPED_UPDATE_TAG = "appcoder_skipped_update_tag"
+        private const val KEY_LAST_PROMPTED_UPDATE_TAG = "appcoder_last_prompted_update_tag"
+        private const val KEY_LAST_UPDATE_CHECK_TIME = "appcoder_last_update_check_time"
+        private const val KEY_CACHED_LATEST_TAG = "appcoder_cached_latest_tag"
+        private const val KEY_CACHED_LATEST_TITLE = "appcoder_cached_latest_title"
+        private const val KEY_CACHED_LATEST_NOTES = "appcoder_cached_latest_notes"
+        private const val KEY_CACHED_LATEST_URL = "appcoder_cached_latest_url"
+        private const val KEY_CACHED_LATEST_ASSETS = "appcoder_cached_latest_assets"
+    }
 
     var onboardingCompleted: Boolean
         get() = prefs.getBoolean(KEY_ONBOARDING_DONE, false)
@@ -339,6 +360,13 @@ class AppCoderSettingsStore(context: Context) {
             .remove(KEY_PENDING_EXT_RETURN_APP)
             .remove(KEY_PENDING_EXT_RETURN_TIME)
             .apply()
+    }
+
+    fun hasPendingExternalChatReturn(maxAgeMs: Long = 20 * 60 * 1000L): Boolean {
+        val app = prefs.getString(KEY_PENDING_EXT_RETURN_APP, null)?.trim()
+        val ts = prefs.getLong(KEY_PENDING_EXT_RETURN_TIME, 0L)
+        if (app.isNullOrBlank()) return false
+        return System.currentTimeMillis() - ts <= maxAgeMs
     }
 
     /**
@@ -604,6 +632,85 @@ class AppCoderSettingsStore(context: Context) {
         get() = prefs.getBoolean(KEY_DEV_BUILD_ENABLED, true)
         set(value) = prefs.edit().putBoolean(KEY_DEV_BUILD_ENABLED, value).apply()
 
+    var gradleCacheWarmedUp: Boolean
+        get() = prefs.getBoolean(KEY_GRADLE_CACHE_WARMED_UP, false)
+        set(value) = prefs.edit().putBoolean(KEY_GRADLE_CACHE_WARMED_UP, value).apply()
+
+    var gradleCacheWarmupDismissed: Boolean
+        get() = prefs.getBoolean(KEY_GRADLE_CACHE_WARMUP_DISMISSED, false)
+        set(value) = prefs.edit().putBoolean(KEY_GRADLE_CACHE_WARMUP_DISMISSED, value).apply()
+
+    var projectSortOrder: ProjectSortOrder
+        get() = runCatching {
+            ProjectSortOrder.valueOf(
+                prefs.getString(KEY_PROJECT_SORT_ORDER, ProjectSortOrder.LAST_MODIFIED.name)!!
+            )
+        }.getOrDefault(ProjectSortOrder.LAST_MODIFIED)
+        set(value) = prefs.edit().putString(KEY_PROJECT_SORT_ORDER, value.name).apply()
+
+
+    var permissionsFlowCompleted: Boolean
+        get() = prefs.getBoolean(KEY_PERMISSIONS_FLOW_DONE, false)
+        set(value) = prefs.edit().putBoolean(KEY_PERMISSIONS_FLOW_DONE, value).apply()
+
+    var autoWarmupTriggeredOnce: Boolean
+        get() = prefs.getBoolean(KEY_AUTO_WARMUP_TRIGGERED_ONCE, false)
+        set(value) = prefs.edit().putBoolean(KEY_AUTO_WARMUP_TRIGGERED_ONCE, value).apply()
+
+    fun isPermissionPrompted(stepId: String): Boolean =
+        prefs.getBoolean("$PREFIX_PERM_PROMPTED$stepId", false)
+
+    fun markPermissionPrompted(stepId: String) {
+        prefs.edit().putBoolean("$PREFIX_PERM_PROMPTED$stepId", true).apply()
+    }
+
+    var lastSeenAppVersion: String
+        get() = prefs.getString(KEY_LAST_SEEN_APP_VERSION, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_LAST_SEEN_APP_VERSION, value).apply()
+
+    var pendingWhatsNewVersion: String
+        get() = prefs.getString(KEY_PENDING_WHATS_NEW_VERSION, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_PENDING_WHATS_NEW_VERSION, value).apply()
+
+    var pendingWhatsNewNotes: String
+        get() = prefs.getString(KEY_PENDING_WHATS_NEW_NOTES, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_PENDING_WHATS_NEW_NOTES, value).apply()
+
+    var lastInstalledReleaseNotes: String
+        get() = prefs.getString(KEY_LAST_INSTALLED_RELEASE_NOTES, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_LAST_INSTALLED_RELEASE_NOTES, value).apply()
+
+    var skippedUpdateTag: String
+        get() = prefs.getString(KEY_SKIPPED_UPDATE_TAG, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_SKIPPED_UPDATE_TAG, value).apply()
+
+    var lastPromptedUpdateTag: String
+        get() = prefs.getString(KEY_LAST_PROMPTED_UPDATE_TAG, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_LAST_PROMPTED_UPDATE_TAG, value).apply()
+
+    var lastUpdateCheckTimeMs: Long
+        get() = prefs.getLong(KEY_LAST_UPDATE_CHECK_TIME, 0L)
+        set(value) = prefs.edit().putLong(KEY_LAST_UPDATE_CHECK_TIME, value).apply()
+
+    var cachedLatestReleaseTag: String
+        get() = prefs.getString(KEY_CACHED_LATEST_TAG, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_CACHED_LATEST_TAG, value).apply()
+
+    var cachedLatestReleaseTitle: String
+        get() = prefs.getString(KEY_CACHED_LATEST_TITLE, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_CACHED_LATEST_TITLE, value).apply()
+
+    var cachedLatestReleaseNotes: String
+        get() = prefs.getString(KEY_CACHED_LATEST_NOTES, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_CACHED_LATEST_NOTES, value).apply()
+
+    var cachedLatestReleaseUrl: String
+        get() = prefs.getString(KEY_CACHED_LATEST_URL, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_CACHED_LATEST_URL, value).apply()
+
+    var cachedLatestReleaseAssetsJson: String
+        get() = prefs.getString(KEY_CACHED_LATEST_ASSETS, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_CACHED_LATEST_ASSETS, value).apply()
     private fun providerSlug(provider: String): String =
         provider.lowercase().replace(Regex("[^a-z0-9]"), "_")
 

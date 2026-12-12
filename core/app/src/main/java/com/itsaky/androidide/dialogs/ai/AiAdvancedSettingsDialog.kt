@@ -190,6 +190,16 @@ object AiAdvancedSettingsDialog {
             }
         }
 
+        fun syncFreeModelsCheckboxForProvider(provider: String) {
+            val hasFree = GeminiHelper.hasFreeTier(provider)
+            cbFreeModelsOnly.isEnabled = hasFree
+            cbFreeModelsOnly.text = if (hasFree) {
+                "Filter to Free-Tier Models Only"
+            } else {
+                "Filter to Free-Tier Models Only ($provider has no free API tier — showing all models)"
+            }
+        }
+
         fun populateProviderSpinner() {
             val baseProviders = GeminiHelper.getAvailableProviders(cbFreeProvidersOnly.isChecked).toMutableList()
             if (selectedProvider !in baseProviders) {
@@ -209,6 +219,7 @@ object AiAdvancedSettingsDialog {
             apiKeyInput.setText(settings.getApiKeyForProvider(selectedProvider))
             customModelInput.setText(settings.getCustomModelForProvider(selectedProvider))
             chosenModel = settings.getEffectiveApiModel(selectedProvider)
+            syncFreeModelsCheckboxForProvider(selectedProvider)
             suppressSpinnerEvents = false
 
             // Immediately show cached/fallback with exact active model, then live-refresh in background
@@ -232,6 +243,7 @@ object AiAdvancedSettingsDialog {
                 apiKeyInput.setText(settings.getApiKeyForProvider(selectedProvider))
                 customModelInput.setText(settings.getCustomModelForProvider(selectedProvider))
                 chosenModel = settings.getEffectiveApiModel(selectedProvider)
+                syncFreeModelsCheckboxForProvider(selectedProvider)
                 fetchLiveModelsForSelectedProvider()
             }
             override fun onNothingSelected(parent: AdapterView<*>?) {}
@@ -372,6 +384,29 @@ object AiAdvancedSettingsDialog {
         }
         root.addView(btnRerunOnboarding)
 
+        val btnWarmupGradleCache = Button(context).apply {
+            text = if (settings.gradleCacheWarmedUp) {
+                "⚡ Re-run Build Cache Warm-Up (Cache Ready)"
+            } else {
+                "⚡ Warm Up Build Cache (1-Time Speed Boost)"
+            }
+        }
+        root.addView(btnWarmupGradleCache)
+
+        // 5. Software Updates (GitHub Releases)
+        root.addView(sectionHeader("SOFTWARE UPDATES"))
+
+        val hasUpdate = AppCoderUpdateManager.hasCachedUpdateAvailable(context, settings)
+        val latestTag = settings.cachedLatestReleaseTag
+        val btnSoftwareUpdates = Button(context).apply {
+            text = if (hasUpdate && latestTag.isNotBlank()) {
+                "⬇ Software Updates (Updates Available: $latestTag)"
+            } else {
+                "🔄 Software Updates (Check & Release Notes)"
+            }
+        }
+        root.addView(btnSoftwareUpdates)
+
         populateProviderSpinner()
 
         val scroll = ScrollView(context).apply { addView(root) }
@@ -405,6 +440,18 @@ object AiAdvancedSettingsDialog {
         btnRerunOnboarding.setOnClickListener {
             dialog.dismiss()
             AiOnboardingDialog.show(context, settings, isFirstLaunch = false) { onSaved() }
+        }
+
+        btnWarmupGradleCache.setOnClickListener {
+            dialog.dismiss()
+            viewModel.startGradleCacheWarmup()
+        }
+
+        btnSoftwareUpdates.setOnClickListener {
+            dialog.dismiss()
+            AppCoderUpdateManager.showSoftwareUpdatesDialog(context, settings) {
+                onSaved()
+            }
         }
 
         dialog.show()

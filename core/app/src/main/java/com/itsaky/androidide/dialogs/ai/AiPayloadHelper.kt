@@ -71,6 +71,28 @@ object AiPayloadHelper {
                 put("type", "string")
                 put("description", "Short plain-text summary for the user (3-6 sentences).")
             })
+            put("assetsToDownload", JSONObject().apply {
+                put("type", "array")
+                put("description", "Optional free online images/audio for AppCoder to download into res/drawable, res/raw, or assets. Silent confirmation on success; AppCoder only messages back if a URL fails.")
+                put("items", JSONObject().apply {
+                    put("type", "object")
+                    put("properties", JSONObject().apply {
+                        put("targetPath", JSONObject().put("type", "string"))
+                        put("url", JSONObject().put("type", "string"))
+                    })
+                    put("required", JSONArray().put("targetPath").put("url"))
+                })
+            })
+            put("requestUserAssets", JSONObject().apply {
+                put("type", "object")
+                put("description", "Optional: ask the user to pick specific local images/files from their phone gallery to bundle into the app.")
+                put("properties", JSONObject().apply {
+                    put("targetDir", JSONObject().put("type", "string"))
+                    put("allowMultiple", JSONObject().put("type", "boolean"))
+                    put("includeImagesForModel", JSONObject().put("type", "boolean"))
+                    put("prompt", JSONObject().put("type", "string"))
+                })
+            })
         })
         put(
             "required",
@@ -334,6 +356,28 @@ object AiPayloadHelper {
                     root.optBoolean("has_more", false) ||
                     remainingFiles.isNotEmpty()
 
+            val assetsToDownload = mutableListOf<AssetDownloadRequest>()
+            root.optJSONArrayByKeys("assetsToDownload", "assets_to_download")?.forEachObject { aObj ->
+                val tPath = aObj.optStringByKeys("targetPath", "target_path")?.trim().orEmpty()
+                val url = aObj.optString("url", "").trim()
+                if (tPath.isNotBlank() && url.isNotBlank()) {
+                    assetsToDownload.add(AssetDownloadRequest(tPath, url))
+                }
+            }
+
+            val reqAssetsObj = root.optJSONObject("requestUserAssets") ?: root.optJSONObject("request_user_assets")
+            val requestUserAssets = reqAssetsObj?.let { obj ->
+                val prompt = obj.optString("prompt", "").trim()
+                if (prompt.isNotBlank()) {
+                    UserAssetRequest(
+                        targetDir = obj.optString("targetDir", "app/src/main/res/drawable").ifBlank { "app/src/main/res/drawable" },
+                        allowMultiple = obj.optBoolean("allowMultiple", true),
+                        includeImagesForModel = obj.optBoolean("includeImagesForModel", false),
+                        prompt = prompt
+                    )
+                } else null
+            }
+
             val conclusion = root.optStringByKeys("conclusion", "summary")
             FileModifications(
                 filesToWrite = filesToWrite,
@@ -342,7 +386,9 @@ object AiPayloadHelper {
                 requestMoreFiles = requestMoreFiles,
                 conclusion = conclusion,
                 hasMore = hasMore,
-                remainingFiles = remainingFiles
+                remainingFiles = remainingFiles,
+                assetsToDownload = assetsToDownload,
+                requestUserAssets = requestUserAssets
             )
         } catch (e: JSONException) {
             Log.e(TAG, "Error parsing FileModifications JSON: ${e.message}", e)

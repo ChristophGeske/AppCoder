@@ -69,6 +69,10 @@ class TerminalActivity : TermuxActivity() {
     controller.isAppearanceLightStatusBars = false
     super.onCreate(savedInstanceState)
 
+    if (intent?.getBooleanExtra(EXTRA_ONBOARDING_RUN_IDESETUP, false) == true) {
+      window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+
     canAddNewSessions = savedInstanceState?.getBoolean(
       KEY_TERMINAL_CAN_ADD_SESSIONS, true) ?: true
 

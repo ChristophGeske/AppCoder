@@ -23,7 +23,8 @@ data class ProjectMeta(
     val initialPrompt: String,
     val lastPrompt: String,
     val devBuildEnabled: Boolean = true,
-    val history: List<String> = emptyList()
+    val history: List<String> = emptyList(),
+    val createdAtMs: Long = 0L
 )
 
 object ProjectFileUtils {
@@ -106,6 +107,11 @@ object ProjectFileUtils {
         var deleteSuccess = 0
         var deleteError = 0
 
+        val patchedFiles = mutableListOf<String>()
+        val fullWrittenFiles = mutableListOf<String>()
+        val deletedFiles = mutableListOf<String>()
+        val failedFiles = mutableListOf<String>()
+
         logAppender("--- Starting File System Operations ---\n")
 
         if (filesToDelete.isNotEmpty()) {
@@ -117,16 +123,20 @@ object ProjectFileUtils {
                     try {
                         if (file.isFile && file.delete()) {
                             logAppender("✅ Deleted file: $relativePath\n")
+                            deletedFiles.add(relativePath)
                             deleteSuccess++
                         } else if (file.isDirectory && file.listFiles()?.isEmpty() == true && file.delete()) {
                             logAppender("✅ Deleted empty directory: $relativePath\n")
+                            deletedFiles.add(relativePath)
                             deleteSuccess++
                         } else {
                             logAppender("⚠️ Failed to delete: $relativePath\n")
+                            failedFiles.add("delete: $relativePath")
                             deleteError++
                         }
                     } catch (e: Exception) {
                         logAppender("⚠️ Error deleting $relativePath: ${e.message}\n")
+                        failedFiles.add("delete: $relativePath")
                         deleteError++
                     }
                 }
@@ -141,6 +151,7 @@ object ProjectFileUtils {
                 val file = File(projectDir, relativePath)
                 if (!file.exists() || !file.isFile) {
                     logAppender("⚠️ Cannot patch non-existent file $relativePath.\n")
+                    failedFiles.add("patch: $relativePath")
                     writeError++
                     return@forEach
                 }
@@ -155,7 +166,6 @@ object ProjectFileUtils {
                         val lastIdx = currentContent.lastIndexOf(normSearch)
 
                         if (firstIdx != -1 && firstIdx == lastIdx) {
-                            // Tier 1: Exact unique match
                             currentContent = currentContent.substring(0, firstIdx) +
                                     normReplace +
                                     currentContent.substring(firstIdx + normSearch.length)
@@ -166,12 +176,10 @@ object ProjectFileUtils {
                                         "=== [END CODE PATCH / FILE WRITE] ===\n"
                             )
                         } else if (firstIdx != -1) {
-                            // Multiple exact occurrences: replace first occurrence but warn
                             currentContent = currentContent.replaceFirst(normSearch, normReplace)
                             appliedCount++
                             logAppender("⚠️ Patch #${idx + 1} in $relativePath matched multiple places; replaced first occurrence.\n")
                         } else {
-                            // Tier 2: Whitespace-insensitive line-by-line match
                             val fuzzyUpdated = applyLineTrimmedMatch(currentContent, normSearch, normReplace)
                             if (fuzzyUpdated != null) {
                                 currentContent = fuzzyUpdated
@@ -190,20 +198,23 @@ object ProjectFileUtils {
                     if (appliedCount > 0) {
                         FileWriter(file).use { it.write(currentContent) }
                         logAppender("✅ Applied $appliedCount/${patches.size} surgical patch(es) to: $relativePath\n")
+                        patchedFiles.add("$relativePath ($appliedCount/${patches.size})")
                         writeSuccess++
                     } else {
-                        // Fallback if full fileContent was also provided
                         val fallbackFull = filesToWrite[relativePath]
                         if (!fallbackFull.isNullOrBlank()) {
                             FileWriter(file).use { it.write(fallbackFull) }
                             logAppender("ℹ️ Used full file fallback for: $relativePath\n")
+                            fullWrittenFiles.add("$relativePath (fallback)")
                             writeSuccess++
                         } else {
+                            failedFiles.add("patch: $relativePath")
                             writeError++
                         }
                     }
                 } catch (e: Exception) {
                     logAppender("❌ Failed to patch $relativePath: ${e.message}\n")
+                    failedFiles.add("patch: $relativePath")
                     writeError++
                 }
             }
@@ -227,9 +238,11 @@ object ProjectFileUtils {
                                 "\n=== [END CODE PATCH / FILE WRITE] ===\n"
                     )
                     logAppender("✅ Updated/Created file: $relativePath\n")
+                    fullWrittenFiles.add(relativePath)
                     writeSuccess++
                 } catch (e: Exception) {
                     logAppender("❌ Failed to write $relativePath: ${e.message}\n")
+                    failedFiles.add("write: $relativePath")
                     writeError++
                 }
             }
@@ -247,6 +260,24 @@ object ProjectFileUtils {
         } catch (e: Exception) {
             Log.w(TAG, "Failed to configure AppCoderDevBridge", e)
         }
+
+        logAppender(
+            buildString {
+                appendLine("\n📋 Apply Summary (Full Write vs. Surgical Patch):")
+                if (patchedFiles.isNotEmpty()) {
+                    appendLine("• Surgical Patch (${patchedFiles.size}): ${patchedFiles.joinToString(", ")}")
+                }
+                if (fullWrittenFiles.isNotEmpty()) {
+                    appendLine("• Full Write (${fullWrittenFiles.size}): ${fullWrittenFiles.joinToString(", ")}")
+                }
+                if (deletedFiles.isNotEmpty()) {
+                    appendLine("• Deleted (${deletedFiles.size}): ${deletedFiles.joinToString(", ")}")
+                }
+                if (failedFiles.isNotEmpty()) {
+                    appendLine("• Failed (${failedFiles.size}): ${failedFiles.joinToString(", ")}")
+                }
+            }
+        )
 
         logAppender("--- File System Operations Complete ---\n")
         onComplete(writeSuccess, writeError, deleteSuccess, deleteError)
@@ -469,12 +500,15 @@ object ProjectFileUtils {
                 if (promptUsed.isNotBlank() && lastOrNull() != promptUsed) add(promptUsed)
             }
 
+            val createdAt = existing?.createdAtMs?.takeIf { it > 0L } ?: System.currentTimeMillis()
+
             val json = JSONObject().apply {
                 put("baseAppName", baseAppName)
                 put("initialPrompt", initialPrompt)
                 put("lastPrompt", promptUsed)
                 put("devBuildEnabled", isDevBuildEnabled)
                 put("history", JSONArray(updatedHistory))
+                put("createdAtMs", createdAt)
             }
             metaFile.writeText(json.toString(2))
         } catch (e: Exception) {
@@ -499,7 +533,8 @@ object ProjectFileUtils {
                 initialPrompt = json.optString("initialPrompt", ""),
                 lastPrompt = json.optString("lastPrompt", ""),
                 devBuildEnabled = json.optBoolean("devBuildEnabled", true),
-                history = historyList
+                history = historyList,
+                createdAtMs = json.optLong("createdAtMs", 0L)
             )
         } catch (e: Exception) {
             Log.w(TAG, "Failed to load project meta.json", e)
@@ -617,8 +652,10 @@ class AppCoderInitProvider : ContentProvider() {
 object AppCoderDevBridge {
     private const val APPCODER_PACKAGE = "com.itsaky.androidide"
     private const val APPCODER_AI_ACTIVITY = "com.itsaky.androidide.dialogs.FileEditorActivity"
+    private const val ACTION_DEV_BRIDGE_REPORT = "com.itsaky.androidide.ACTION_DEV_BRIDGE_REPORT"
     private const val PROJECT_NAME = "{{PROJECT_NAME}}"
     private const val OVERLAY_TAG = "AppCoderFloatingOverlayTag"
+    private val startupCheckScheduled = java.util.concurrent.atomic.AtomicBoolean(false)
 
     fun install(app: Application) {
         installCrashHandler(app)
@@ -631,12 +668,12 @@ object AppCoderDevBridge {
             try {
                 val sw = StringWriter()
                 throwable.printStackTrace(PrintWriter(sw))
-                val stackTrace = sw.toString()
-                val logcat = collectOwnLogcat(maxLines = 150)
+                val stackTrace = sw.toString().take(3500)
+                val logcat = collectOwnLogcat(maxLines = 120).takeLast(2500)
                 sendTelemetryToAppCoder(app, isCrash = true, crashStack = stackTrace, logcat = logcat)
             } catch (_: Throwable) {
             } finally {
-                Thread.sleep(400)
+                Thread.sleep(300)
                 defaultHandler?.uncaughtException(thread, throwable) ?: run {
                     Process.killProcess(Process.myPid())
                     exitProcess(10)
@@ -649,6 +686,7 @@ object AppCoderDevBridge {
         app.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
             override fun onActivityResumed(activity: Activity) {
                 attachOverlayButtonIfNeeded(activity)
+                scheduleStartupLogCheck(activity)
             }
             override fun onActivityCreated(a: Activity, b: Bundle?) {}
             override fun onActivityStarted(a: Activity) {}
@@ -657,6 +695,44 @@ object AppCoderDevBridge {
             override fun onActivitySaveInstanceState(a: Activity, b: Bundle) {}
             override fun onActivityDestroyed(a: Activity) {}
         })
+    }
+
+    private fun scheduleStartupLogCheck(activity: Activity) {
+        if (!startupCheckScheduled.compareAndSet(false, true)) return
+        val actRef = java.lang.ref.WeakReference(activity)
+        Thread {
+            try {
+                Thread.sleep(2500)
+                val pid = Process.myPid().toString()
+                val process = Runtime.getRuntime().exec(arrayOf("logcat", "-d", "-v", "time", "--pid=${'$'}{'$'}pid", "*:E"))
+                val lines = BufferedReader(InputStreamReader(process.inputStream)).use { it.readLines() }
+                val hasStartupError = lines.any { line ->
+                    line.contains("FATAL EXCEPTION") ||
+                        line.contains("AndroidRuntime") ||
+                        line.contains("ViewRootImpl") ||
+                        line.contains(" E/")
+                }
+                if (hasStartupError) {
+                    val act = actRef.get() ?: return@Thread
+                    if (act.isFinishing || act.isDestroyed) return@Thread
+                    val decor = act.window?.decorView as? FrameLayout ?: return@Thread
+                    decor.post {
+                        val badge = decor.findViewWithTag<TextView>(OVERLAY_TAG) ?: return@post
+                        val dp = { v: Float ->
+                            TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, act.resources.displayMetrics).toInt()
+                        }
+                        badge.text = "🐞 Fix!"
+                        badge.background = GradientDrawable().apply {
+                            shape = GradientDrawable.RECTANGLE
+                            cornerRadius = dp(20f).toFloat()
+                            setColor(Color.parseColor("#E6B91C1C"))
+                            setStroke(dp(1.5f), Color.parseColor("#FCA5A5"))
+                        }
+                    }
+                }
+            } catch (_: Throwable) {
+            }
+        }.start()
     }
 
     private fun attachOverlayButtonIfNeeded(activity: Activity) {
@@ -712,8 +788,12 @@ object AppCoderDevBridge {
                 MotionEvent.ACTION_UP -> {
                     val moved = abs(event.rawX - downRawX) > dp(10f) || abs(event.rawY - downRawY) > dp(10f)
                     if (!moved) {
-                        val logs = collectOwnLogcat(maxLines = 120)
-                        sendTelemetryToAppCoder(activity, isCrash = false, crashStack = null, logcat = logs)
+                        Thread {
+                            val logs = collectOwnLogcat(maxLines = 120).takeLast(2500)
+                            decorView.post {
+                                sendTelemetryToAppCoder(activity, isCrash = false, crashStack = null, logcat = logs)
+                            }
+                        }.start()
                     }
                     true
                 }
@@ -731,25 +811,43 @@ object AppCoderDevBridge {
     private fun collectOwnLogcat(maxLines: Int): String {
         return try {
             val pid = Process.myPid().toString()
-            val process = Runtime.getRuntime().exec(arrayOf("logcat", "-d", "-v", "time", "--pid=${'$'}pid"))
+            val process = Runtime.getRuntime().exec(arrayOf("logcat", "-d", "-v", "time", "--pid=${'$'}{'$'}pid"))
             val reader = BufferedReader(InputStreamReader(process.inputStream))
             reader.readLines().takeLast(maxLines).joinToString("\n")
         } catch (e: Exception) {
-            "Failed to read Logcat: ${'$'}{e.message}"
+            "Failed to read Logcat: ${'$'}{'$'}{e.message}"
         }
     }
 
     private fun sendTelemetryToAppCoder(context: Context, isCrash: Boolean, crashStack: String?, logcat: String) {
-        val intent = Intent().apply {
-            setClassName(APPCODER_PACKAGE, APPCODER_AI_ACTIVITY)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-            putExtra("EXTRA_PREFILL_APP_NAME", PROJECT_NAME)
-            putExtra("EXTRA_FROM_DEV_BRIDGE", true)
-            putExtra("EXTRA_IS_RUNTIME_CRASH", isCrash)
-            putExtra("EXTRA_RUNTIME_CRASH_STACK", crashStack ?: "")
-            putExtra("EXTRA_RUNTIME_LOGCAT", logcat)
+        val safeStack = (crashStack ?: "").take(3500)
+        val safeLogcat = logcat.takeLast(2500)
+
+        if (isCrash) {
+            try {
+                val broadcast = Intent(ACTION_DEV_BRIDGE_REPORT).apply {
+                    setPackage(APPCODER_PACKAGE)
+                    putExtra("EXTRA_PREFILL_APP_NAME", PROJECT_NAME)
+                    putExtra("EXTRA_IS_RUNTIME_CRASH", true)
+                    putExtra("EXTRA_RUNTIME_CRASH_STACK", safeStack)
+                    putExtra("EXTRA_RUNTIME_LOGCAT", safeLogcat)
+                }
+                context.sendBroadcast(broadcast)
+            } catch (_: Throwable) {}
         }
-        context.startActivity(intent)
+
+        try {
+            val intent = Intent().apply {
+                setClassName(APPCODER_PACKAGE, APPCODER_AI_ACTIVITY)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                putExtra("EXTRA_PREFILL_APP_NAME", PROJECT_NAME)
+                putExtra("EXTRA_FROM_DEV_BRIDGE", true)
+                putExtra("EXTRA_IS_RUNTIME_CRASH", isCrash)
+                putExtra("EXTRA_RUNTIME_CRASH_STACK", safeStack)
+                putExtra("EXTRA_RUNTIME_LOGCAT", safeLogcat)
+            }
+            context.startActivity(intent)
+        } catch (_: Throwable) {}
     }
 }
 """.trimIndent()

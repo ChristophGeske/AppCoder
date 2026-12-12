@@ -144,6 +144,16 @@
       </intent-filter>
     </receiver>
 
+    <receiver
+        android:enabled="true"
+        android:exported="true"
+        android:name=".services.DevBridgeReportReceiver"
+        tools:ignore="ExportedReceiver">
+      <intent-filter>
+        <action android:name="com.itsaky.androidide.ACTION_DEV_BRIDGE_REPORT" />
+      </intent-filter>
+    </receiver>
+
     <service
         android:exported="false"
         android:name=".services.builder.GradleBuildService" />

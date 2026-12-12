@@ -103,7 +103,7 @@ class QuickRunWithCancellationAction(context: Context, override val order: Int) 
 
   override suspend fun execAction(data: ActionData): Boolean {
     if (data.isBuildInProgress()) {
-      return cancelBuild()
+      return cancelBuild(data)
     }
 
     return quickRun(data)
@@ -175,10 +175,11 @@ class QuickRunWithCancellationAction(context: Context, override val order: Int) 
     }
   }
 
-  private fun cancelBuild(): Boolean {
-    // Stop the AI Auto-Fix loop immediately when the user manually cancels a build
+  // Replace cancelBuild():
+  private fun cancelBuild(data: ActionData): Boolean {
     log.info("Sending build cancellation request...")
-    com.itsaky.androidide.dialogs.AutoFixStateManager.disableAutoFixMode()
+    data.getActivity()?.markBuildCancelledByUser()
+      ?: com.itsaky.androidide.dialogs.AutoFixStateManager.disableAutoFixMode()
 
     val builder = Lookup.getDefault().lookup(BuildService.KEY_BUILD_SERVICE)
     if (builder?.isToolingServerStarted() != true) {
@@ -186,8 +187,7 @@ class QuickRunWithCancellationAction(context: Context, override val order: Int) 
       return false
     }
 
-    builder.cancelCurrentBuild().whenComplete { result,
-      error ->
+    builder.cancelCurrentBuild().whenComplete { result, error ->
       if (error != null) {
         log.error("Failed to send build cancellation request", error)
         return@whenComplete
@@ -197,7 +197,7 @@ class QuickRunWithCancellationAction(context: Context, override val order: Int) 
         log.warn(
           "Unable to enqueue cancellation request reason={} reason.message={}",
           result.failureReason,
-          result.failureReason!!.message
+          result.failureReason?.message
         )
         return@whenComplete
       }
@@ -251,21 +251,12 @@ class QuickRunWithCancellationAction(context: Context, override val order: Int) 
           return
         }
 
-    activity.runOnUiThread {
-      log.debug("Installing APK: {}", apk)
-
-      if (!apk.exists()) {
-        log.error("APK file does not exist!")
-        return@runOnUiThread
-      }
-
-      ApkInstaller.installApk(
-        activity,
-        InstallationResultHandler.createEditorActivitySender(activity),
-        apk,
-        activity.installationSessionCallback()
-      )
+    if (activity.isExportingShareableApk || activity.isCacheWarmupBuild || activity.consumeSkipNextInstall()) {
+      log.info("Skipping APK install because clean shareable APK export or cache warm-up is active.")
+      return
     }
+
+    activity.installBuiltApkWithBackgroundSupport(apk)
   }
 
   private fun ActionData.isBuildInProgress(): Boolean {

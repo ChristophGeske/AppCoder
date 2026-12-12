@@ -49,6 +49,8 @@ class FileEditorActivity : AppCompatActivity() {
         private const val MENU_SETTINGS_ID = 9001
         private const val MENU_ONBOARDING_ID = 9002
 
+        private const val MENU_MANUAL_IDE_ID = 9003
+
         const val EXTRA_FOCUS_PASTE_STEP = "focus_paste_step"
         const val EXTRA_AWAITING_ERROR_FIX = "awaiting_error_fix"
         const val EXTRA_PROJECTS_BASE_DIR = "projects_base_dir"
@@ -91,7 +93,9 @@ class FileEditorActivity : AppCompatActivity() {
     private lateinit var btnErrorToPaste: Button
     private lateinit var buildAndRunExistingButton: Button
     private lateinit var requestCounterText: TextView
-
+    private lateinit var cardCacheWarmup: MaterialCardView
+    private lateinit var btnStartCacheWarmup: Button
+    private lateinit var btnDismissCacheWarmup: Button
     private lateinit var copyLogButton: Button
     private lateinit var logOutput: TextView
     private lateinit var copyResultButton: Button
@@ -113,13 +117,49 @@ class FileEditorActivity : AppCompatActivity() {
     private var thisInstanceIsOperatingInFullAuto = false
     private var autoProceedAfterVmWorkIsPending = false
 
+    private lateinit var tvProjectAssetsSummary: TextView
+    private var pendingAssetPickCallback: ((List<android.net.Uri>) -> Unit)? = null
+
+    private val voiceInputLauncher = registerForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val spoken = result.data
+                ?.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS)
+                ?.firstOrNull()
+                ?.trim()
+                .orEmpty()
+            if (spoken.isNotBlank()) {
+                val existing = projectController.getResolvedDescription()
+                val combined = if (existing.isBlank()) spoken else "$existing\n$spoken"
+                projectController.setDescriptionInActiveSlot(combined)
+            }
+        }
+    }
+
+    private val pickMultipleAssetsLauncher = registerForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        val cb = pendingAssetPickCallback
+        pendingAssetPickCallback = null
+        cb?.invoke(uris ?: emptyList())
+    }
+
+    private val pickSingleAssetLauncher = registerForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        val cb = pendingAssetPickCallback
+        pendingAssetPickCallback = null
+        cb?.invoke(if (uri != null) listOf(uri) else emptyList())
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_file_editor)
         Log.d(DEBUG_TAG, "$TAG_ACTIVITY: onCreate START")
 
         supportActionBar?.title = "AppCoder AI"
-        supportActionBar?.setDisplayHomeAsUpEnabled(true)
+        supportActionBar?.setDisplayHomeAsUpEnabled(!isTaskRoot)
 
         viewModel = ViewModelProvider(this)[FileEditorViewModel::class.java]
         settings = viewModel.settingsStore
@@ -141,6 +181,8 @@ class FileEditorActivity : AppCompatActivity() {
         intentHandler.handleDevBridgeIntent(intent)
         updatePrimaryActionState()
 
+        updateCacheWarmupCardVisibility()
+
         val isIncomingAutoRetry = intent.getBooleanExtra(EXTRA_IS_AUTO_RETRY_ATTEMPT, false)
         if (isIncomingAutoRetry) {
             thisInstanceIsOperatingInFullAuto = true
@@ -155,6 +197,18 @@ class FileEditorActivity : AppCompatActivity() {
         } else {
             AiOnboardingDialog.showIfNeeded(this, settings) {
                 browserFlowController.syncUiFromSettings()
+            }
+            com.itsaky.androidide.dialogs.ai.AppCoderUpdateManager.checkAndShowPostUpdateWhatsNew(this, settings)
+            if (settings.onboardingCompleted) {
+                com.itsaky.androidide.dialogs.ai.AppCoderUpdateManager.checkInBackgroundAndPromptIfNewer(
+                    activity = this,
+                    settings = settings,
+                    onBadgeUpdated = ::updateSettingsUpdateBadge
+                )
+            } else {
+                updateSettingsUpdateBadge(
+                    com.itsaky.androidide.dialogs.ai.AppCoderUpdateManager.hasCachedUpdateAvailable(this, settings)
+                )
             }
         }
 
@@ -203,6 +257,7 @@ class FileEditorActivity : AppCompatActivity() {
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
         menu.add(0, MENU_SETTINGS_ID, 0, "Settings").setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER)
         menu.add(0, MENU_ONBOARDING_ID, 1, "Setup Guide").setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER)
+        menu.add(0, MENU_MANUAL_IDE_ID, 2, "Manual IDE").setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER)
         return true
     }
 
@@ -213,6 +268,10 @@ class FileEditorActivity : AppCompatActivity() {
             AiOnboardingDialog.show(this, settings, isFirstLaunch = false) {
                 browserFlowController.syncUiFromSettings()
             }
+            true
+        }
+        MENU_MANUAL_IDE_ID -> {
+            startActivity(Intent(this, com.itsaky.androidide.activities.MainActivity::class.java))
             true
         }
         else -> super.onOptionsItemSelected(item)
@@ -232,6 +291,8 @@ class FileEditorActivity : AppCompatActivity() {
                 )
 
         projectController.refreshExistingProjectsDropdown()
+
+        updateCacheWarmupCardVisibility()
 
         if (appKey.isNotBlank()) {
             viewModel.onProjectNameSelected(appKey)
@@ -279,6 +340,12 @@ class FileEditorActivity : AppCompatActivity() {
         btnErrorToPaste = findViewById(R.id.btn_error_to_paste)
         buildAndRunExistingButton = findViewById(R.id.build_and_run_existing_button)
         requestCounterText = findViewById(R.id.request_counter_text)
+
+        cardCacheWarmup = findViewById(R.id.card_cache_warmup)
+        btnStartCacheWarmup = findViewById(R.id.btn_start_cache_warmup)
+        btnDismissCacheWarmup = findViewById(R.id.btn_dismiss_cache_warmup)
+
+        tvProjectAssetsSummary = findViewById(R.id.tv_project_assets_summary)
 
         val appDescriptionInput: TextInputEditText = findViewById(R.id.app_description_input)
         val etPastedResponse: TextInputEditText = findViewById(R.id.et_pasted_response)
@@ -335,6 +402,7 @@ class FileEditorActivity : AppCompatActivity() {
             spotlightProvider = { spotlight },
             appNameAutocomplete = findViewById(R.id.app_name_autocomplete),
             btnNewApp = findViewById(R.id.btn_new_app),
+            btnBrowseProjects = findViewById(R.id.btn_browse_projects),
             appVersionLayout = findViewById(R.id.app_version_layout),
             appVersionSpinner = findViewById(R.id.app_version_spinner),
             btnStartModifyVersion = findViewById(R.id.btn_start_modify_version),
@@ -388,6 +456,9 @@ class FileEditorActivity : AppCompatActivity() {
                 setResult(Activity.RESULT_OK, resultIntent)
                 finish()
             },
+            onRequestPickUserAssets = { req, callback ->
+                launchAssetPicker(req, callback)
+            },
             setProgrammaticSync = { isProgrammaticUiSync = it }
         )
 
@@ -431,6 +502,72 @@ class FileEditorActivity : AppCompatActivity() {
         cardInstructionBanner.visibility = View.GONE
     }
 
+    private fun updateCacheWarmupCardVisibility() {
+        val hasAnyExistingProjects = (viewModel.existingProjectNames.value?.isNotEmpty() == true)
+        if (hasAnyExistingProjects && !settings.gradleCacheWarmedUp) {
+            // Users who already built apps on this phone already have a populated disk cache
+            settings.gradleCacheWarmedUp = true
+        }
+        val shouldShow = !settings.gradleCacheWarmedUp && !settings.gradleCacheWarmupDismissed
+        cardCacheWarmup.visibility = if (shouldShow) View.VISIBLE else View.GONE
+    }
+
+    private fun updateSettingsUpdateBadge(hasUpdate: Boolean) {
+        findViewById<Button>(R.id.btn_open_advanced_settings)?.text =
+            if (hasUpdate) "⚙ Settings •" else "⚙ Settings"
+    }
+
+    private fun launchVoiceDictation() {
+        val intent = Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(
+                android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
+            )
+            putExtra(android.speech.RecognizerIntent.EXTRA_PROMPT, "Describe your app or changes...")
+        }
+        try {
+            voiceInputLauncher.launch(intent)
+        } catch (_: android.content.ActivityNotFoundException) {
+            Toast.makeText(this, "No speech recognition service found on this device.", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun launchAssetPicker(
+        request: com.itsaky.androidide.dialogs.ai.UserAssetRequest,
+        onPicked: (List<android.net.Uri>) -> Unit
+    ) {
+        pendingAssetPickCallback = onPicked
+        val mimeTypes = when {
+            request.targetDir.contains("raw", ignoreCase = true) -> arrayOf("audio/*", "image/*", "*/*")
+            request.targetDir.contains("drawable", ignoreCase = true) -> arrayOf("image/*", "audio/*")
+            else -> arrayOf("image/*", "audio/*", "*/*")
+        }
+        try {
+            if (request.allowMultiple) {
+                pickMultipleAssetsLauncher.launch(mimeTypes)
+            } else {
+                pickSingleAssetLauncher.launch(mimeTypes)
+            }
+        } catch (_: Exception) {
+            pendingAssetPickCallback = null
+            Toast.makeText(this, "Could not open file/gallery picker.", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun refreshProjectAssetsSummary() {
+        val appName = projectController.activeAppKey
+        val projectDir = if (appName.isNotBlank()) viewModel.projectsBaseDir?.let { File(it, appName) } else null
+        val assets = com.itsaky.androidide.dialogs.ai.AssetManagerHelper.listProjectAssets(projectDir)
+        if (assets.isEmpty()) {
+            tvProjectAssetsSummary.visibility = View.GONE
+        } else {
+            val preview = assets.take(3).joinToString(", ") { it.substringAfter('(').substringBefore(')') }
+            val extra = if (assets.size > 3) " +${assets.size - 3} more" else ""
+            tvProjectAssetsSummary.text = "📎 ${assets.size} asset(s) in project: $preview$extra"
+            tvProjectAssetsSummary.visibility = View.VISIBLE
+        }
+    }
+
     private fun hasIncompleteBatches(): Boolean = viewModel.browserBatchState.value != null
 
     private fun setupActivityListeners() {
@@ -449,6 +586,58 @@ class FileEditorActivity : AppCompatActivity() {
         btnHubOpenError.setOnClickListener { spotlight.apply(SpotlightStep.FIX_ERROR) }
         btnDescribeToPaste.setOnClickListener { spotlight.apply(SpotlightStep.PASTE_OUTPUT) }
         btnErrorToPaste.setOnClickListener { spotlight.apply(SpotlightStep.PASTE_OUTPUT) }
+
+        btnStartCacheWarmup.setOnClickListener {
+            MaterialAlertDialogBuilder(this)
+                .setTitle("⚡ Warm Up Gradle Cache?")
+                .setMessage(
+                    "AppCoder will compile a throwaway template project to cache Android SDK 34 & Kotlin dependencies on disk.\n\n" +
+                            "• Nothing will be installed on your phone.\n" +
+                            "• The temporary project is deleted automatically once done.\n" +
+                            "• Safe to cancel anytime — you can always re-run this in ⚙ Settings."
+                )
+                .setPositiveButton("Start Warm-Up") { _, _ ->
+                    viewModel.startGradleCacheWarmup()
+                }
+                .setNegativeButton(android.R.string.cancel, null)
+                .show()
+        }
+
+        btnDismissCacheWarmup.setOnClickListener {
+            settings.gradleCacheWarmupDismissed = true
+            updateCacheWarmupCardVisibility()
+            Toast.makeText(this, "Skipped — you can run Build Cache Warm-Up anytime in ⚙ Settings.", Toast.LENGTH_SHORT).show()
+        }
+
+        findViewById<Button>(R.id.btn_voice_description).setOnClickListener {
+            launchVoiceDictation()
+        }
+
+        findViewById<Button>(R.id.btn_add_assets).setOnClickListener {
+            projectController.confirmNewAppNameIfNeeded {
+                val appName = projectController.getResolvedAppName()
+                val desc = projectController.getResolvedDescription()
+                launchAssetPicker(
+                    com.itsaky.androidide.dialogs.ai.UserAssetRequest(
+                        targetDir = "app/src/main/res/drawable",
+                        allowMultiple = true,
+                        includeImagesForModel = false,
+                        prompt = "Select images or audio files for $appName"
+                    )
+                ) { uris ->
+                    if (uris.isEmpty()) return@launchAssetPicker
+                    viewModel.importUserAssetsAsync(appName, desc, uris) { _, saved ->
+                        refreshProjectAssetsSummary()
+                        Toast.makeText(
+                            this,
+                            if (saved.isNotEmpty()) "Added ${saved.size} asset(s) to project (auto-included in prompt)."
+                            else "No assets imported.",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+            }
+        }
 
         findViewById<Button>(R.id.copy_description_button).setOnClickListener {
             val toCopy = projectController.getResolvedDescription()
@@ -557,6 +746,8 @@ class FileEditorActivity : AppCompatActivity() {
         btnHubOpenError.visibility = if (hasError) View.VISIBLE else View.GONE
         btnHubOpenBuildMenu.visibility = if (!isLoading && projectController.doesActiveProjectExistOnDisk()) View.VISIBLE else View.GONE
         browserFlowController.updatePasteErrorFixUi()
+
+        refreshProjectAssetsSummary()
 
         val showBuildExisting = isModifying && !isLoading && !projectController.isInModificationDraftMode && !batchesPending && verKey.startsWith("_v")
         buildAndRunExistingButton.visibility = if (showBuildExisting) View.VISIBLE else View.GONE

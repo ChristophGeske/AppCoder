@@ -1,44 +1,34 @@
-/*
- *  This file is part of AndroidIDE.
- *
- *  AndroidIDE is free software: you can redistribute it and/or modify
- *  it under the terms of the GNU General Public License as published by
- *  the Free Software Foundation, either version 3 of the License, or
- *  (at your option) any later version.
- *
- *  AndroidIDE is distributed in the hope that it will be useful,
- *  but WITHOUT ANY WARRANTY; without even the implied warranty of
- *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- *  GNU General Public License for more details.
- *
- *  You should have received a copy of the GNU General Public License
- *   along with AndroidIDE.  If not, see <https://www.gnu.org/licenses/>.
- */
-
 package com.itsaky.androidide.activities
 
 import android.content.Intent
 import android.os.Bundle
 import android.util.Log
+import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.Fragment
 import com.github.appintro.AppIntro2
 import com.github.appintro.AppIntroPageTransformerType
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.itsaky.androidide.R
 import com.itsaky.androidide.R.string
 import com.itsaky.androidide.app.configuration.IDEBuildConfigProvider
 import com.itsaky.androidide.app.configuration.IJdkDistributionProvider
-import com.itsaky.androidide.fragments.onboarding.GreetingFragment
+import com.itsaky.androidide.dialogs.FileEditorActivity
+import com.itsaky.androidide.dialogs.ai.AppCoderPermissionFlow
+import com.itsaky.androidide.dialogs.ai.AppCoderSettingsStore
+import com.itsaky.androidide.dialogs.ai.GradleCacheWarmupLauncher
+import com.itsaky.androidide.dialogs.ai.OnboardingAction
+import com.itsaky.androidide.dialogs.ai.OnboardingFlowCoordinator
+import com.itsaky.androidide.dialogs.ai.OnboardingFlowState
+import com.itsaky.androidide.dialogs.ai.OnboardingToolchainValidator
+import com.itsaky.androidide.dialogs.ai.StartupPermissionPlanner
 import com.itsaky.androidide.fragments.onboarding.IdeSetupConfigurationFragment
 import com.itsaky.androidide.fragments.onboarding.OnboardingInfoFragment
 import com.itsaky.androidide.fragments.onboarding.PermissionsFragment
-// Removed StatisticsFragment import
 import com.itsaky.androidide.models.JdkDistribution
-// Removed StatPreferences import
 import com.itsaky.androidide.preferences.internal.prefManager
-import com.itsaky.androidide.services.builder.GradleBuildService
-import com.itsaky.androidide.services.builder.GradleBuildServiceConnnection
 import com.itsaky.androidide.tasks.launchAsyncWithProgress
 import com.itsaky.androidide.ui.themes.IThemeManager
 import com.itsaky.androidide.utils.Environment
@@ -54,12 +44,30 @@ import kotlinx.coroutines.withContext
 
 class OnboardingActivity : AppIntro2() {
 
+  private lateinit var settingsStore: AppCoderSettingsStore
+  private lateinit var permissionFlow: AppCoderPermissionFlow
+
+  private var isDeviceBlocked = false
+  private var hasLoadedJdkOnce = false
+  private var hasAutoLaunchedTerminal = false
+  private var isTerminalRunning = false
+  private var isLaunchingNextScreen = false
+  private var incompleteSetupDialog: AlertDialog? = null
+
+  private val runtimePermissionLauncher = registerForActivityResult(
+    ActivityResultContracts.RequestPermission()
+  ) { isGranted ->
+    permissionFlow.onRuntimePermissionResult(isGranted)
+  }
+
   private val terminalActivityCallback = registerForActivityResult(
-    ActivityResultContracts.StartActivityForResult()) {
+    ActivityResultContracts.StartActivityForResult()
+  ) {
     Log.d(TAG, "TerminalActivity: resultCode=${it.resultCode}")
-    if (!isFinishing) {
+    isTerminalRunning = false
+    if (!isFinishing && !isDestroyed) {
       reloadJdkDistInfo {
-        tryNavigateToMainIfSetupIsCompleted()
+        evaluateStartupFlow()
       }
     }
   }
@@ -70,9 +78,9 @@ class OnboardingActivity : AppIntro2() {
   private var listJdkInstallationsJob: Job? = null
 
   companion object {
-
     private const val TAG = "OnboardingActivity"
     private const val KEY_ARCHCONFIG_WARNING_IS_SHOWN = "ide.archConfig.experimentalWarning.isShown"
+    private const val STATE_AUTO_LAUNCHED_TERMINAL = "state_auto_launched_terminal"
   }
 
   override fun onCreate(savedInstanceState: Bundle?) {
@@ -80,148 +88,259 @@ class OnboardingActivity : AppIntro2() {
 
     super.onCreate(savedInstanceState)
 
-    if (tryNavigateToMainIfSetupIsCompleted()) {
-      return
-    }
+    hasAutoLaunchedTerminal = savedInstanceState?.getBoolean(STATE_AUTO_LAUNCHED_TERMINAL, false) ?: false
+
+    settingsStore = AppCoderSettingsStore(this)
+    permissionFlow = AppCoderPermissionFlow(
+      activity = this,
+      settings = settingsStore,
+      runtimePermissionLauncher = runtimePermissionLauncher,
+      onStateChanged = {
+        evaluateStartupFlow()
+      }
+    )
 
     setSwipeLock(true)
     setTransformer(AppIntroPageTransformerType.Fade)
     setProgressIndicator()
     showStatusBar(true)
-    isIndicatorEnabled = true
+    isIndicatorEnabled = false
     isWizardMode = true
 
-    addSlide(GreetingFragment())
-
     if (!PackageUtils.isCurrentUserThePrimaryUser(this)) {
-      val errorMessage = getString(string.bootstrap_error_not_primary_user_message,
-        MarkdownUtils.getMarkdownCodeForString(TermuxConstants.TERMUX_PREFIX_DIR_PATH, false))
-      addSlide(OnboardingInfoFragment.newInstance(
-        getString(string.title_unsupported_user),
-        errorMessage,
-        R.drawable.ic_alert,
-        ContextCompat.getColor(this, R.color.color_error)
-      ))
+      isDeviceBlocked = true
+      val errorMessage = getString(
+        string.bootstrap_error_not_primary_user_message,
+        MarkdownUtils.getMarkdownCodeForString(TermuxConstants.TERMUX_PREFIX_DIR_PATH, false)
+      )
+      addSlide(
+        OnboardingInfoFragment.newInstance(
+          getString(string.title_unsupported_user),
+          errorMessage,
+          R.drawable.ic_alert,
+          ContextCompat.getColor(this, R.color.color_error)
+        )
+      )
       return
     }
 
     if (isInstalledOnSdCard()) {
-      val errorMessage = getString(string.bootstrap_error_installed_on_portable_sd,
-        MarkdownUtils.getMarkdownCodeForString(TermuxConstants.TERMUX_PREFIX_DIR_PATH, false))
-      addSlide(OnboardingInfoFragment.newInstance(
-        getString(string.title_install_location_error),
-        errorMessage,
-        R.drawable.ic_alert,
-        ContextCompat.getColor(this, R.color.color_error)
-      ))
+      isDeviceBlocked = true
+      val errorMessage = getString(
+        string.bootstrap_error_installed_on_portable_sd,
+        MarkdownUtils.getMarkdownCodeForString(TermuxConstants.TERMUX_PREFIX_DIR_PATH, false)
+      )
+      addSlide(
+        OnboardingInfoFragment.newInstance(
+          getString(string.title_install_location_error),
+          errorMessage,
+          R.drawable.ic_alert,
+          ContextCompat.getColor(this, R.color.color_error)
+        )
+      )
       return
     }
 
     if (!checkDeviceSupported()) {
+      isDeviceBlocked = true
       return
     }
 
-    // Removed statistics consent screen
-    // if (!StatPreferences.statConsentDialogShown) {
-    //   addSlide(StatisticsFragment.newInstance(this))
-    //   StatPreferences.statConsentDialogShown = true
-    // }
-
     if (!PermissionsFragment.areAllPermissionsGranted(this)) {
       addSlide(PermissionsFragment.newInstance(this))
+    } else {
+      addSlide(IdeSetupConfigurationFragment.newInstance(this))
     }
+  }
 
-    // Don't add the configuration slide - we'll auto-install with default settings
-    // if (!checkToolsIsInstalled()) {
-    //   addSlide(IdeSetupConfigurationFragment.newInstance(this))
-    // }
+  override fun onSaveInstanceState(outState: Bundle) {
+    super.onSaveInstanceState(outState)
+    outState.putBoolean(STATE_AUTO_LAUNCHED_TERMINAL, hasAutoLaunchedTerminal)
   }
 
   override fun onResume() {
     super.onResume()
-    reloadJdkDistInfo {
-      tryNavigateToMainIfSetupIsCompleted()
+    permissionFlow.onActivityResumed()
+    if (isLaunchingNextScreen || isDeviceBlocked || isTerminalRunning) return
+
+    if (!hasLoadedJdkOnce) {
+      hasLoadedJdkOnce = true
+      reloadJdkDistInfo {
+        evaluateStartupFlow()
+      }
+    } else {
+      evaluateStartupFlow()
     }
   }
 
   override fun onDestroy() {
     super.onDestroy()
+    permissionFlow.dismiss()
+    runCatching { incompleteSetupDialog?.dismiss() }
+    incompleteSetupDialog = null
     activityScope.cancel("Activity is being destroyed")
   }
 
   override fun onNextPressed(currentFragment: Fragment?) {
-    // Removed statistics update
-    // (currentFragment as? StatisticsFragment?)?.updateStatOptInStatus()
+    // No-op
   }
 
   override fun onDonePressed(currentFragment: Fragment?) {
-    // Removed statistics update
-    // (currentFragment as? StatisticsFragment?)?.updateStatOptInStatus()
-
     if (!IDEBuildConfigProvider.getInstance().supportsCpuAbi()) {
       finishAffinity()
       return
     }
 
-    // If permissions fragment is the current fragment and permissions are granted,
-    // start installation automatically
-    if (currentFragment is PermissionsFragment && PermissionsFragment.areAllPermissionsGranted(this) && !checkToolsIsInstalled()) {
-      // Create the IdeSetupConfigurationFragment just to build the setup arguments
-      val setupFragment = IdeSetupConfigurationFragment.newInstance(this)
-
-      // Launch terminal with the setup arguments
-      val intent = Intent(this, TerminalActivity::class.java)
-      intent.putExtra(TerminalActivity.EXTRA_ONBOARDING_RUN_IDESETUP, true)
-      intent.putExtra(TerminalActivity.EXTRA_ONBOARDING_RUN_IDESETUP_ARGS,
-        setupFragment.buildIdeSetupArguments())
-      terminalActivityCallback.launch(intent)
+    val snapshot = StartupPermissionPlanner.captureSnapshot(this)
+    if (!snapshot.hasAllRequiredPermissions()) {
+      Toast.makeText(this, R.string.msg_grant_permissions, Toast.LENGTH_SHORT).show()
       return
     }
 
-    // Original behavior for configuration fragment if it's still used somewhere
-    if (!checkToolsIsInstalled() && currentFragment is IdeSetupConfigurationFragment) {
-      val intent = Intent(this, TerminalActivity::class.java)
-      if (currentFragment.isAutoInstall()) {
-        intent.putExtra(TerminalActivity.EXTRA_ONBOARDING_RUN_IDESETUP, true)
-        intent.putExtra(TerminalActivity.EXTRA_ONBOARDING_RUN_IDESETUP_ARGS,
-          currentFragment.buildIdeSetupArguments())
+    val toolchain = OnboardingToolchainValidator.inspect(
+      installedJdkCount = IJdkDistributionProvider.getInstance().installedDistributions.size,
+      androidHome = Environment.ANDROID_HOME
+    )
+    if (!toolchain.isComplete) {
+      launchTerminalSetupNow()
+      return
+    }
+
+    evaluateStartupFlow()
+  }
+
+  private fun evaluateStartupFlow() {
+    if (isFinishing || isDestroyed || isLaunchingNextScreen) return
+    if (incompleteSetupDialog?.isShowing == true) return
+
+    val snapshot = StartupPermissionPlanner.captureSnapshot(this)
+    val dismissedOptional = permissionFlow.dismissedOptionalIds()
+
+    if (OnboardingFlowCoordinator.shouldMarkPermissionsFlowCompleted(snapshot, dismissedOptional)) {
+      settingsStore.permissionsFlowCompleted = true
+    }
+
+    val toolchain = OnboardingToolchainValidator.inspect(
+      installedJdkCount = IJdkDistributionProvider.getInstance().installedDistributions.size,
+      androidHome = Environment.ANDROID_HOME
+    )
+
+    val projectsDir = Environment.PROJECTS_DIR
+    val state = OnboardingFlowState(
+      isDeviceBlocked = isDeviceBlocked,
+      isPromptCurrentlyOpen = permissionFlow.isPromptInProgress,
+      isTerminalRunning = isTerminalRunning,
+      hasLaunchedNextScreen = isLaunchingNextScreen,
+      userPausedRequiredPrompt = permissionFlow.userPausedRequiredPrompt,
+      hasAutoLaunchedTerminal = hasAutoLaunchedTerminal,
+      permissionSnapshot = snapshot,
+      dismissedOptionalPermissions = dismissedOptional,
+      toolchainStatus = toolchain,
+      hasPendingExternalChatReturn = settingsStore.hasPendingExternalChatReturn(),
+      shouldAutoStartWarmup = GradleCacheWarmupLauncher.shouldAutoStartWarmup(
+        settings = settingsStore,
+        projectsBaseDir = projectsDir,
+        hasStoragePermission = snapshot.hasStorage
+      )
+    )
+
+    when (val action = OnboardingFlowCoordinator.decideNextAction(state)) {
+      OnboardingAction.Wait -> Unit
+      is OnboardingAction.PromptPermission -> {
+        permissionFlow.promptStep(action.step, snapshot)
       }
-      terminalActivityCallback.launch(intent)
-      return
+      OnboardingAction.LaunchTerminalSetup -> {
+        launchTerminalSetupNow()
+      }
+      is OnboardingAction.ShowIncompleteToolchainRetry -> {
+        showIncompleteToolchainRetryDialog(action.missingComponents)
+      }
+      OnboardingAction.OpenExternalChatReturn -> {
+        isLaunchingNextScreen = true
+        val pendingApp = settingsStore.consumePendingExternalChatReturnApp()
+        if (!pendingApp.isNullOrBlank()) {
+          val intent = FileEditorActivity.newIntent(this, projectsDir.absolutePath).apply {
+            putExtra(FileEditorActivity.EXTRA_PREFILL_APP_NAME, pendingApp)
+            putExtra(FileEditorActivity.EXTRA_FOCUS_PASTE_STEP, true)
+          }
+          startActivity(intent)
+          finish()
+        } else {
+          openAiHomeScreen()
+        }
+      }
+      OnboardingAction.LaunchFirstAutoWarmupBuild -> {
+        isLaunchingNextScreen = true
+        settingsStore.autoWarmupTriggeredOnce = true
+        GradleCacheWarmupLauncher.launch(
+          context = this,
+          projectsBaseDir = projectsDir,
+          scope = activityScope,
+          onLaunched = { finish() },
+          onError = { err ->
+            Toast.makeText(this, err, Toast.LENGTH_LONG).show()
+            openAiHomeScreen()
+          }
+        )
+      }
+      OnboardingAction.OpenAiHomeScreen -> {
+        isLaunchingNextScreen = true
+        openAiHomeScreen()
+      }
     }
-
-    tryNavigateToMainIfSetupIsCompleted()
   }
 
-  private fun checkToolsIsInstalled(): Boolean {
-    return IJdkDistributionProvider.getInstance().installedDistributions.isNotEmpty()
-            && Environment.ANDROID_HOME.exists()
+  private fun showIncompleteToolchainRetryDialog(missingComponents: List<String>) {
+    if (incompleteSetupDialog?.isShowing == true) return
+    val missingList = missingComponents.joinToString("\n• ", prefix = "• ")
+    incompleteSetupDialog = MaterialAlertDialogBuilder(this)
+      .setTitle("Setup Did Not Finish")
+      .setMessage(
+        "Some required Android build tools did not finish installing:\n\n$missingList\n\n" +
+                "Make sure you have at least 4–5 GB of free storage and a stable Wi-Fi connection, keep the terminal screen open, and tap Retry Setup."
+      )
+      .setCancelable(false)
+      .setPositiveButton("Retry Setup") { dialog, _ ->
+        dialog.dismiss()
+        incompleteSetupDialog = null
+        launchTerminalSetupNow()
+      }
+      .setNegativeButton("Close App") { dialog, _ ->
+        dialog.dismiss()
+        incompleteSetupDialog = null
+        finish()
+      }
+      .show()
   }
 
-  private fun isSetupCompleted(): Boolean {
-    return checkToolsIsInstalled()
-            // Removed statistics consent check
-            // && StatPreferences.statConsentDialogShown
-            && PermissionsFragment.areAllPermissionsGranted(this)
-  }
-
-  private fun tryNavigateToMainIfSetupIsCompleted(): Boolean {
-    if (isSetupCompleted()) {
-      startActivity(Intent(this, MainActivity::class.java))
-      finish()
-      return true
+  private fun launchTerminalSetupNow() {
+    hasAutoLaunchedTerminal = true
+    isTerminalRunning = true
+    val setupFragment = IdeSetupConfigurationFragment.newInstance(this)
+    val intent = Intent(this, TerminalActivity::class.java).apply {
+      putExtra(TerminalActivity.EXTRA_ONBOARDING_RUN_IDESETUP, true)
+      putExtra(
+        TerminalActivity.EXTRA_ONBOARDING_RUN_IDESETUP_ARGS,
+        setupFragment.buildIdeSetupArguments()
+      )
     }
+    terminalActivityCallback.launch(intent)
+  }
 
-    return false
+  private fun openAiHomeScreen() {
+    startActivity(FileEditorActivity.newIntent(this, Environment.PROJECTS_DIR.absolutePath))
+    finish()
   }
 
   private inline fun reloadJdkDistInfo(crossinline distConsumer: (List<JdkDistribution>) -> Unit) {
     listJdkInstallationsJob?.cancel("Reloading JDK distributions")
 
-    listJdkInstallationsJob = activityScope.launchAsyncWithProgress(Dispatchers.Default,
+    listJdkInstallationsJob = activityScope.launchAsyncWithProgress(
+      Dispatchers.Default,
       configureFlashbar = { builder, _ ->
         builder.message(string.please_wait)
-      }) { _, _ ->
+      }
+    ) { _, _ ->
       val distributionProvider = IJdkDistributionProvider.getInstance()
       distributionProvider.loadDistributions()
       withContext(Dispatchers.Main) {
@@ -235,7 +354,6 @@ class OnboardingActivity : AppIntro2() {
   }
 
   private fun isInstalledOnSdCard(): Boolean {
-    // noinspection SdCardPath
     return PackageUtils.isAppInstalledOnExternalStorage(this) &&
             TermuxConstants.TERMUX_FILES_DIR_PATH != filesDir.absolutePath
       .replace("^/data/user/0/".toRegex(), "/data/data/")
@@ -245,32 +363,35 @@ class OnboardingActivity : AppIntro2() {
     val configProvider = IDEBuildConfigProvider.getInstance()
 
     if (!configProvider.supportsCpuAbi()) {
-      addSlide(OnboardingInfoFragment.newInstance(
-        getString(string.title_unsupported_device),
-        getString(
-          string.msg_unsupported_device,
-          configProvider.cpuArch.abi,
-          configProvider.deviceArch.abi
-        ),
-        R.drawable.ic_alert,
-        ContextCompat.getColor(this, R.color.color_error)
-      ))
-      return false
-    }
-
-    if (configProvider.cpuArch != configProvider.deviceArch) {
-      // IDE's build flavor is NOT the primary arch of the device
-      // warn the user
-      if (!archConfigExperimentalWarningIsShown()) {
-        addSlide(OnboardingInfoFragment.newInstance(
-          getString(string.title_experiment_flavor),
-          getString(string.msg_experimental_flavor,
+      addSlide(
+        OnboardingInfoFragment.newInstance(
+          getString(string.title_unsupported_device),
+          getString(
+            string.msg_unsupported_device,
             configProvider.cpuArch.abi,
             configProvider.deviceArch.abi
           ),
           R.drawable.ic_alert,
-          ContextCompat.getColor(this, R.color.color_warning)
-        ))
+          ContextCompat.getColor(this, R.color.color_error)
+        )
+      )
+      return false
+    }
+
+    if (configProvider.cpuArch != configProvider.deviceArch) {
+      if (!archConfigExperimentalWarningIsShown()) {
+        addSlide(
+          OnboardingInfoFragment.newInstance(
+            getString(string.title_experiment_flavor),
+            getString(
+              string.msg_experimental_flavor,
+              configProvider.cpuArch.abi,
+              configProvider.deviceArch.abi
+            ),
+            R.drawable.ic_alert,
+            ContextCompat.getColor(this, R.color.color_warning)
+          )
+        )
         prefManager.putBoolean(KEY_ARCHCONFIG_WARNING_IS_SHOWN, true)
       }
     }
