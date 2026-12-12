@@ -28,7 +28,9 @@ object ProjectPickerSheet {
         settings: AppCoderSettingsStore,
         activeAppName: String,
         onProjectSelected: (String) -> Unit,
-        onNewAppRequested: () -> Unit
+        onNewAppRequested: () -> Unit,
+        onImportRequested: () -> Unit = {},
+        onShareProjectBundle: (String) -> Unit = {}
     ) {
         val dialog = BottomSheetDialog(context)
         val density = context.resources.displayMetrics.density
@@ -73,6 +75,21 @@ object ProjectPickerSheet {
             }
         }
         headerRow.addView(newAppBtn)
+
+        val importBtn = MaterialButton(
+            context,
+            null,
+            com.google.android.material.R.attr.borderlessButtonStyle
+        ).apply {
+            text = "📥 Import"
+            isAllCaps = false
+            setTextColor(ContextCompat.getColor(context, R.color.appcoder_primary))
+            setOnClickListener {
+                dialog.dismiss()
+                onImportRequested()
+            }
+        }
+        headerRow.addView(importBtn)
 
         val closeBtn = MaterialButton(
             context,
@@ -261,6 +278,27 @@ object ProjectPickerSheet {
                     setPadding(0, dp(4), 0, 0)
                 }
                 row.addView(metaTv)
+
+                val shareTxtBtn = MaterialButton(
+                    context,
+                    null,
+                    com.google.android.material.R.attr.borderlessButtonStyle
+                ).apply {
+                    text = "📄 Share Code + Docs (.txt)"
+                    isAllCaps = false
+                    textSize = 12f
+                    minHeight = dp(34)
+                    minimumHeight = dp(34)
+                    insetTop = 0
+                    insetBottom = 0
+                    setPadding(0, dp(4), dp(8), 0)
+                    setTextColor(ContextCompat.getColor(context, R.color.appcoder_primary))
+                    setOnClickListener {
+                        dialog.dismiss()
+                        onShareProjectBundle(item.name)
+                    }
+                }
+                row.addView(shareTxtBtn)
 
                 card.addView(row)
                 listContainer.addView(card)

@@ -299,6 +299,14 @@
                                         android:textSize="13sp" />
 
                                     <com.google.android.material.button.MaterialButton
+                                        android:id="@+id/btn_import_project_bundle"
+                                        style="@style/Widget.AppCoder.Button.Text"
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:text="📥 Import"
+                                        android:textSize="13sp" />
+
+                                    <com.google.android.material.button.MaterialButton
                                         android:id="@+id/btn_new_app"
                                         style="@style/Widget.AppCoder.Button.Text"
                                         android:layout_width="wrap_content"
@@ -373,6 +381,15 @@
                                             android:textSize="13sp"
                                             android:visibility="gone" />
                                     </LinearLayout>
+
+                                    <com.google.android.material.button.MaterialButton
+                                        android:id="@+id/btn_share_project_bundle"
+                                        style="@style/Widget.AppCoder.Button.Secondary"
+                                        android:layout_width="match_parent"
+                                        android:layout_height="wrap_content"
+                                        android:layout_marginTop="8dp"
+                                        android:text="📄 Share Code + Docs (.txt)"
+                                        android:textSize="13sp" />
 
                                     <com.google.android.material.button.MaterialButton
                                         android:id="@+id/build_and_run_existing_button"

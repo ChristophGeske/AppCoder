@@ -15,7 +15,13 @@ object AutoFixStateManager {
 
     var activeProjectName: String? = null
 
-    const val MAX_GLOBAL_AUTO_FIX_ATTEMPTS = 3 // Error fixing loop runs for 3 itterations
+    const val MAX_GLOBAL_AUTO_FIX_ATTEMPTS =
+        com.itsaky.androidide.appcoder.testing.AutoTestConfig.MAX_API_AUTO_FIX_RETRIES
+
+    fun attemptsUsed(): Int {
+        if (!isAutoFixModeGloballyActive) return 0
+        return (MAX_GLOBAL_AUTO_FIX_ATTEMPTS - autoFixAttemptsRemainingGlobal).coerceAtLeast(0)
+    }
 
     fun isAutoFixActiveForProject(projectName: String): Boolean {
         return isAutoFixModeGloballyActive &&

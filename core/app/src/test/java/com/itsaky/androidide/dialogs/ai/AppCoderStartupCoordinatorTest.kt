@@ -29,64 +29,77 @@ class AppCoderStartupCoordinatorTest {
     )
 
     @Test
-    fun delayedOrOpenPermissionPopup_neverStartsSetupOrBuildPrematurely() {
-        val snapshot = PermissionSnapshot(
+    fun twoRequiredGrantedWithoutOptional_waitsUntilAllThreeGrantedOrCheckmarkPressed() {
+        val twoOfThree = PermissionSnapshot(
             sdkInt = Build.VERSION_CODES.UPSIDE_DOWN_CAKE,
             hasStorage = true,
             hasInstallUnknownApps = true,
-            hasNotifications = false,
-            hasOverlay = false
+            hasNotifications = false
         )
 
-        // Even if tools are ready and warmup is eligible, an open/unanswered popup MUST keep coordinator in Wait
-        val actionWhilePopupOpen = OnboardingFlowCoordinator.decideNextAction(
-            OnboardingFlowState(
-                isPromptCurrentlyOpen = true,
-                permissionSnapshot = snapshot,
-                toolchainStatus = fullToolchain(),
-                shouldAutoStartWarmup = true
+        // First 2 granted, optional Notifications NOT granted, checkmark NOT pressed -> MUST Wait!
+        assertEquals(
+            OnboardingAction.Wait,
+            OnboardingFlowCoordinator.decideNextAction(
+                OnboardingFlowState(
+                    permissionSnapshot = twoOfThree,
+                    isPermissionsStepConfirmed = false,
+                    toolchainStatus = emptyToolchain()
+                )
             )
         )
-        assertEquals(OnboardingAction.Wait, actionWhilePopupOpen)
 
-        // Once the popup closes (and optional permission still unhandled), it prompts permissions BEFORE building
-        val actionWhenIdle = OnboardingFlowCoordinator.decideNextAction(
-            OnboardingFlowState(
-                isPromptCurrentlyOpen = false,
-                permissionSnapshot = snapshot,
-                toolchainStatus = fullToolchain(),
-                shouldAutoStartWarmup = true
+        // Pressing checkmark with first 2 granted -> launches Terminal setup
+        assertEquals(
+            OnboardingAction.LaunchTerminalSetup,
+            OnboardingFlowCoordinator.decideNextAction(
+                OnboardingFlowState(
+                    permissionSnapshot = twoOfThree,
+                    isPermissionsStepConfirmed = true,
+                    toolchainStatus = emptyToolchain()
+                )
             )
         )
-        assertEquals(OnboardingAction.PromptPermission(StartupPermissionStep.NOTIFICATIONS), actionWhenIdle)
+
+        // Granting the 3rd optional permission -> auto-continues without needing checkmark
+        val allThree = twoOfThree.copy(hasNotifications = true)
+        assertEquals(
+            OnboardingAction.LaunchTerminalSetup,
+            OnboardingFlowCoordinator.decideNextAction(
+                OnboardingFlowState(
+                    permissionSnapshot = allThree,
+                    isPermissionsStepConfirmed = false,
+                    toolchainStatus = emptyToolchain()
+                )
+            )
+        )
     }
 
     @Test
-    fun ungrantedRequiredPermissions_neverLaunchTerminalOrBuildEvenWhenPaused() {
+    fun ungrantedRequiredPermissions_neverAdvanceEvenIfCheckmarkPressed() {
         val missingStorage = PermissionSnapshot(
             sdkInt = Build.VERSION_CODES.UPSIDE_DOWN_CAKE,
             hasStorage = false,
             hasInstallUnknownApps = true,
-            hasNotifications = true,
-            hasOverlay = true
+            hasNotifications = true
         )
 
-        // User tapped "Not Now" on Storage popup -> MUST Wait on PermissionsFragment, NEVER launch setup or build
-        val pausedAction = OnboardingFlowCoordinator.decideNextAction(
-            OnboardingFlowState(
-                userPausedRequiredPrompt = true,
-                permissionSnapshot = missingStorage,
-                toolchainStatus = fullToolchain(),
-                shouldAutoStartWarmup = true
+        assertEquals(
+            OnboardingAction.Wait,
+            OnboardingFlowCoordinator.decideNextAction(
+                OnboardingFlowState(
+                    permissionSnapshot = missingStorage,
+                    isPermissionsStepConfirmed = true,
+                    toolchainStatus = fullToolchain(),
+                    shouldAutoStartWarmup = true
+                )
             )
         )
-        assertEquals(OnboardingAction.Wait, pausedAction)
 
-        // Permissions flow must NOT be marked complete while Storage is still missing
         assertFalse(
             OnboardingFlowCoordinator.shouldMarkPermissionsFlowCompleted(
                 snapshot = missingStorage,
-                dismissedOptionalPermissions = setOf("notifications", "overlay", "storage")
+                isPermissionsStepConfirmed = true
             )
         )
     }
@@ -151,7 +164,6 @@ class AppCoderStartupCoordinatorTest {
             hasNotifications = false,
             hasOverlay = false
         )
-        val dismissedOptional = mutableSetOf<String>()
         var jdkCount = 0
         var hasAutoLaunchedTerminal = false
 
@@ -163,7 +175,6 @@ class AppCoderStartupCoordinatorTest {
                     isTerminalRunning = isTerminalRunning,
                     hasAutoLaunchedTerminal = hasAutoLaunchedTerminal,
                     permissionSnapshot = snapshot,
-                    dismissedOptionalPermissions = dismissedOptional,
                     toolchainStatus = toolchain,
                     shouldAutoStartWarmup = GradleCacheWarmupLauncher.shouldAutoStartWarmup(
                         settings = store,
@@ -174,40 +185,84 @@ class AppCoderStartupCoordinatorTest {
             )
         }
 
-        // Step 1: Notifications requested; while dialog is open, re-evaluation MUST Wait
-        assertEquals(OnboardingAction.PromptPermission(StartupPermissionStep.NOTIFICATIONS), nextAction())
-        assertEquals(OnboardingAction.Wait, nextAction(isPromptOpen = true))
-        dismissedOptional.add(StartupPermissionStep.NOTIFICATIONS.id)
-
-        // Step 2: Overlay skipped
-        assertEquals(OnboardingAction.PromptPermission(StartupPermissionStep.OVERLAY), nextAction())
-        dismissedOptional.add(StartupPermissionStep.OVERLAY.id)
-
-        // Step 3: Install APKs -> user backs out without enabling -> MUST re-prompt, NOT launch terminal
-        assertEquals(OnboardingAction.PromptPermission(StartupPermissionStep.INSTALL_APKS), nextAction())
-        assertEquals(OnboardingAction.PromptPermission(StartupPermissionStep.INSTALL_APKS), nextAction())
+        // Step 1: 0/3 -> Wait; 1/3 -> Wait; 2/3 (Storage + Install only) -> STILL Wait for #3 or checkmark
+        assertEquals(OnboardingAction.Wait, nextAction())
         snapshot = snapshot.copy(hasInstallUnknownApps = true)
-
-        // Step 4: Storage -> granted -> immediately launches Terminal setup
-        assertEquals(OnboardingAction.PromptPermission(StartupPermissionStep.STORAGE), nextAction())
+        assertEquals(OnboardingAction.Wait, nextAction())
         snapshot = snapshot.copy(hasStorage = true)
+        assertEquals(OnboardingAction.Wait, nextAction())
+
+        // Step 2: User taps Grant #3 (Notifications) -> all 3 granted -> immediately launches Terminal setup
+        snapshot = snapshot.copy(hasNotifications = true)
         assertEquals(OnboardingAction.LaunchTerminalSetup, nextAction())
 
-        // Step 5: Terminal running -> MUST Wait
+        // Step 3: Terminal running -> MUST Wait
         hasAutoLaunchedTerminal = true
         assertEquals(OnboardingAction.Wait, nextAction(isTerminalRunning = true))
 
-        // Step 6: Terminal finishes with partial SDK (JDK only, no build-tools/platforms) -> Retry dialog, NOT warmup
+        // Step 4: Terminal finishes with partial SDK (JDK only, no build-tools/platforms) -> Retry dialog, NOT warmup
         jdkCount = 1
         assertTrue(nextAction() is OnboardingAction.ShowIncompleteToolchainRetry)
 
-        // Step 7: Retry succeeds and installs build-tools + platforms -> launches First Auto Warmup Build
+        // Step 5: Retry succeeds and installs build-tools + platforms -> launches First Auto Warmup Build
         File(sdkDir, "build-tools/34.0.4").apply { mkdirs(); File(this, "aapt2").writeText("ok") }
         File(sdkDir, "platforms/android-34").apply { mkdirs(); File(this, "android.jar").writeText("ok") }
         assertEquals(OnboardingAction.LaunchFirstAutoWarmupBuild, nextAction())
 
-        // Step 8: Mark warmup triggered -> next app launch goes straight to AI Home Screen
+        // Step 6: Mark warmup triggered -> next app launch goes straight to AI Home Screen
         store.autoWarmupTriggeredOnce = true
         assertEquals(OnboardingAction.OpenAiHomeScreen, nextAction())
+    }
+
+    @Test
+    fun reloadingToolchainAfterTerminalReturn_waitsInsteadOfShowingFalseRetryPopup() {
+        val granted = PermissionSnapshot(
+            sdkInt = Build.VERSION_CODES.UPSIDE_DOWN_CAKE,
+            hasStorage = true,
+            hasInstallUnknownApps = true,
+            hasNotifications = true,
+            hasOverlay = true
+        )
+
+        // Simulates onResume() firing right after TerminalActivity returns while reloadJdkDistInfo() is still scanning disk
+        val actionWhileReloading = OnboardingFlowCoordinator.decideNextAction(
+            OnboardingFlowState(
+                isTerminalRunning = false,
+                isLoadingToolchain = true,
+                hasAutoLaunchedTerminal = true,
+                permissionSnapshot = granted,
+                toolchainStatus = emptyToolchain(),
+                shouldAutoStartWarmup = true
+            )
+        )
+        assertEquals(OnboardingAction.Wait, actionWhileReloading)
+
+        // Once reload finishes with complete toolchain, proceeds straight to warmup without any false retry popup
+        val actionAfterReload = OnboardingFlowCoordinator.decideNextAction(
+            OnboardingFlowState(
+                isTerminalRunning = false,
+                isLoadingToolchain = false,
+                hasAutoLaunchedTerminal = true,
+                permissionSnapshot = granted,
+                toolchainStatus = fullToolchain(),
+                shouldAutoStartWarmup = true
+            )
+        )
+        assertEquals(OnboardingAction.LaunchFirstAutoWarmupBuild, actionAfterReload)
+    }
+
+    @Test
+    fun formatIncompleteSetupMessage_onlyMentionsStorageWhenFreeSpaceIsLow() {
+        val lowSpaceMsg = OnboardingToolchainValidator.formatIncompleteSetupMessage(
+            missingComponents = listOf("Android SDK Build-Tools"),
+            usableBytes = 1_500_000_000L
+        )
+        assertTrue(lowSpaceMsg.contains("Low free storage detected"))
+
+        val plentySpaceMsg = OnboardingToolchainValidator.formatIncompleteSetupMessage(
+            missingComponents = listOf("Android SDK Build-Tools"),
+            usableBytes = 10L * 1024L * 1024L * 1024L
+        )
+        assertFalse(plentySpaceMsg.contains("Low free storage"))
     }
 }

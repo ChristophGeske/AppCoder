@@ -17,16 +17,10 @@
 
 package com.itsaky.androidide.handlers
 
-import android.content.Context
 import android.util.Log
-import android.widget.Toast
 import com.itsaky.androidide.R
 import com.itsaky.androidide.activities.editor.EditorHandlerActivity
-import com.itsaky.androidide.dialogs.AiWorkflowState
-import com.itsaky.androidide.dialogs.ProjectOperationsHandler
-import com.itsaky.androidide.dialogs.ViewModelFileEditorBridge
 import com.itsaky.androidide.preferences.internal.GeneralPreferences
-import com.itsaky.androidide.projects.internal.ProjectManagerImpl
 import com.itsaky.androidide.resources.R.string
 import com.itsaky.androidide.services.builder.GradleBuildService
 import com.itsaky.androidide.tooling.api.messages.result.BuildInfo
@@ -35,7 +29,6 @@ import com.itsaky.androidide.tooling.events.configuration.ProjectConfigurationSt
 import com.itsaky.androidide.tooling.events.task.TaskStartEvent
 import com.itsaky.androidide.utils.flashSuccess
 import org.slf4j.LoggerFactory
-import java.io.File
 import java.lang.ref.WeakReference
 
 class EditorBuildEventListener : GradleBuildService.EventListener {
@@ -90,13 +83,20 @@ class EditorBuildEventListener : GradleBuildService.EventListener {
   }
 
   override fun onBuildSuccessful(tasks: List<String?>) {
-    Log.d(DEBUG_TAG, "onBuildSuccessful called for tasks: ${tasks?.joinToString()}")
+    Log.d(DEBUG_TAG, "onBuildSuccessful called for tasks: ${tasks.joinToString()}")
     val currentActivity = checkActivity("onBuildSuccessful") ?: return
     analyzeCurrentFile()
     GeneralPreferences.isFirstBuild = false
     currentActivity.editorViewModel.isBuildInProgress = false
 
-    val wasAssemblyTask = tasks?.any { it?.contains("assemble", ignoreCase = true) == true } ?: false
+    val isAutoTestTask = com.itsaky.androidide.appcoder.testing.AutoTestFlowCoordinator.isAutoTestTaskList(tasks)
+    if (isAutoTestTask && currentActivity.isRunningPostAssemblyAutoTests) {
+      Log.i(TAG, "Post-assembly automated unit tests passed silently. Finalizing snapshot & install.")
+      currentActivity.handleAutoTestBuildSuccess()
+      return
+    }
+
+    val wasAssemblyTask = tasks.any { it?.contains("assemble", ignoreCase = true) == true }
 
     if (wasAssemblyTask) {
       if (currentActivity.isExportingShareableApk) {
@@ -111,72 +111,14 @@ class EditorBuildEventListener : GradleBuildService.EventListener {
         return
       }
 
-      var activeVersionKey: String? = null
-      try {
-        val projectManager = ProjectManagerImpl.getInstance()
-        val currentProjectDir = projectManager.projectDir
-        val baseProjectName = currentProjectDir.name.substringBeforeLast("_v")
-        val projectsBaseDir = currentProjectDir.parentFile
-
-        if (projectsBaseDir != null) {
-          val dummyBridge = object : ViewModelFileEditorBridge {
-            override var currentProjectDirBridge: File? = null
-            override val isModifyingExistingProjectBridge: Boolean = false
-            override fun updateStateBridge(newState: AiWorkflowState) {}
-            override fun appendToLogBridge(text: String) { Log.i("VersionSnapshot", text) }
-            override fun displayAiConclusionBridge(conclusion: String?) {}
-            override fun handleErrorBridge(message: String, e: Exception?) { Log.e("VersionSnapshot", message, e) }
-            override fun runOnUiThreadBridge(block: () -> Unit) {}
-            override fun getContextBridge(): Context = currentActivity
-            override fun onTemplateProjectCreatedBridge(projectDir: File, appName: String, appDescription: String) {}
-          }
-
-          val opsHandler = ProjectOperationsHandler(
-            projectsBaseDir = projectsBaseDir,
-            directLogAppender = { msg -> Log.i("VersionSnapshot", msg) },
-            directErrorHandler = { msg, ex -> Log.e("VersionSnapshot", msg, ex) },
-            bridge = dummyBridge
-          )
-
-          val dirtyMarker = File(currentProjectDir, ".appcoder_needs_snapshot")
-          val existingVersions = opsHandler.findProjectVersions(baseProjectName)
-          val needsNewSnapshot = dirtyMarker.exists() || existingVersions.isEmpty()
-
-          if (needsNewSnapshot) {
-            Log.i(TAG, "Code changes detected. Creating new versioned snapshot.")
-            Toast.makeText(currentActivity, "Build Succeeded! Saving new version...", Toast.LENGTH_SHORT).show()
-
-            val createdVersionDir = opsHandler.createVersionedCopy(currentProjectDir, baseProjectName)
-            if (createdVersionDir != null) {
-              // Clear dirty marker in both working dir and the new snapshot so rebuilds never create duplicates
-              dirtyMarker.delete()
-              File(createdVersionDir, ".appcoder_needs_snapshot").delete()
-
-              val versionNum = createdVersionDir.name.substringAfterLast("_v", "")
-              if (versionNum.isNotBlank()) {
-                activeVersionKey = "_v$versionNum"
-                runCatching { File(currentProjectDir, ".version_source").writeText(activeVersionKey!!) }
-                com.itsaky.androidide.dialogs.ai.AppCoderSettingsStore(currentActivity)
-                  .promoteDraftToVerifiedVersion(baseProjectName, activeVersionKey!!)
-              }
-            }
-          } else {
-            val sourceVer = runCatching {
-              File(currentProjectDir, ".version_source").takeIf { it.exists() }?.readText()?.trim()
-            }.getOrNull()?.takeIf { it.startsWith("_v") }
-            activeVersionKey = sourceVer ?: existingVersions.lastOrNull()?.let { "_v$it" }
-            Log.i(TAG, "Rebuild of existing version ($activeVersionKey) with no code changes — skipping duplicate snapshot.")
-            Toast.makeText(
-              currentActivity,
-              "Build Succeeded! (${activeVersionKey ?: "unchanged"} — no new version created)",
-              Toast.LENGTH_SHORT
-            ).show()
-          }
-        }
-      } catch (e: Exception) {
-        Log.e(TAG, "Failed to handle versioned snapshot. This will not block app installation.", e)
-        Toast.makeText(currentActivity, "Warning: Could not save project snapshot.", Toast.LENGTH_SHORT).show()
+      if (currentActivity.shouldDeferInstallForAutoTests()) {
+        Log.i(TAG, "App compiled. Running automated unit tests before installing APK.")
+        currentActivity.startPostAssemblyAutoTests()
+        return
       }
+
+      val activeVersionKey = com.itsaky.androidide.appcoder.build.ProjectVersionSnapshotter
+        .snapshotVerifiedBuildIfNeeded(currentActivity)
       currentActivity.showPostBuildShareOffer(activeVersionKey)
     }
 

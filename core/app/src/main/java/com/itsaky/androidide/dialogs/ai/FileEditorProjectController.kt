@@ -67,6 +67,7 @@ class FileEditorProjectController(
 
     fun setupListeners() {
         btnNewApp.setOnClickListener {
+            settings.clearExternalChatHandoff(activeAppKey, activeVersionKey)
             setProgrammaticSync(true)
             appNameAutocomplete.text?.clear()
             setProgrammaticSync(false)
@@ -96,6 +97,16 @@ class FileEditorProjectController(
                 },
                 onNewAppRequested = {
                     btnNewApp.performClick()
+                },
+                onImportRequested = {
+                    (context as? FileEditorActivity)?.findViewById<Button>(com.itsaky.androidide.R.id.btn_import_project_bundle)?.performClick()
+                },
+                onShareProjectBundle = { targetApp ->
+                    viewModel.bundleAndDocsDelegate.exportProjectAsTextBundle(
+                        appName = targetApp,
+                        selectedVersion = null,
+                        fallbackDescription = ""
+                    )
                 }
             )
         }
@@ -318,6 +329,8 @@ class FileEditorProjectController(
     }
 
     fun restoreLastOpenedApp() {
+        if (restoreExternalChatHandoffIfActive()) return
+
         val lastApp = settings.lastAppName
         setProgrammaticSync(true)
         if (lastApp.isNotBlank()) appNameAutocomplete.setText(lastApp)
@@ -351,6 +364,64 @@ class FileEditorProjectController(
         }
     }
 
+    /**
+     * Restores the exact app, version slot (including modification `_draft` + base version),
+     * and Paste Output screen whenever an external LLM chat handoff is still active.
+     */
+    fun restoreExternalChatHandoffIfActive(): Boolean {
+        val handoff = settings.getPendingExternalChatHandoff() ?: return false
+        val appName = handoff.appName
+        val verKey = handoff.versionKey.ifBlank { VERSION_DRAFT }
+        val (shouldBeDraft, resolvedBase) =
+            com.itsaky.androidide.appcoder.handoff.ExternalChatHandoffPolicy.resolveModificationDraft(
+                state = handoff,
+                storedDraftBaseVersion = settings.getDraftBaseVersion(appName)
+            )
+
+        val alreadyInExactState = activeAppKey.equals(appName, ignoreCase = true) &&
+                activeVersionKey == verKey &&
+                isInModificationDraftMode == shouldBeDraft &&
+                draftBaseVersionKey == resolvedBase &&
+                spotlightProvider().currentStep == SpotlightStep.PASTE_OUTPUT
+
+        if (alreadyInExactState) {
+            viewModel.loadBatchStateFor(activeAppKey, activeVersionKey)
+            onRefreshActionState()
+            return true
+        }
+
+        setProgrammaticSync(true)
+        appNameAutocomplete.setText(appName)
+        setProgrammaticSync(false)
+
+        activeAppKey = appName
+        settings.lastAppName = appName
+
+        val existsOnDisk = viewModel.projectsBaseDir?.let { File(it, appName).isDirectory } == true
+        activeAppWasExisting = existsOnDisk
+        if (existsOnDisk) {
+            lastConfirmedExistingAppName = appName
+        }
+        viewModel.updateIsModifyingProjectFlag(existsOnDisk)
+
+        isInModificationDraftMode = shouldBeDraft
+        draftBaseVersionKey = resolvedBase
+        if (shouldBeDraft && !resolvedBase.isNullOrBlank()) {
+            settings.setDraftBaseVersion(appName, resolvedBase)
+        }
+
+        loadVersionSlot(
+            appName = appName,
+            versionKey = verKey,
+            autoScroll = false,
+            preferredSpotlight = SpotlightStep.PASTE_OUTPUT
+        )
+        if (existsOnDisk) {
+            viewModel.onProjectNameSelected(appName)
+        }
+        return true
+    }
+
     fun doesActiveProjectExistOnDisk(): Boolean {
         val name = appNameAutocomplete.text?.toString()?.trim().orEmpty()
         if (name.isBlank()) return false
@@ -372,6 +443,7 @@ class FileEditorProjectController(
     fun selectExistingProject(selected: String) {
         val clean = selected.trim()
         if (clean.isBlank()) return
+        settings.clearExternalChatHandoff(activeAppKey, activeVersionKey)
         setProgrammaticSync(true)
         appNameAutocomplete.setText(clean)
         setProgrammaticSync(false)
@@ -410,7 +482,9 @@ class FileEditorProjectController(
     fun onExistingProjectNamesUpdated(names: List<String>) {
         appNameAutocomplete.setAdapter(ArrayAdapter(context, android.R.layout.simple_dropdown_item_1line, names))
         val currentName = appNameAutocomplete.text?.toString().orEmpty()
-        if (currentName.isNotBlank()) evaluateEnteredProjectName(currentName)
+        if (currentName.isNotBlank()) {
+            evaluateEnteredProjectName(currentName, fromProjectListRefresh = true)
+        }
     }
 
     fun onProjectVersionsUpdated(options: List<FileEditorViewModel.VersionOption>) {
@@ -726,14 +800,14 @@ class FileEditorProjectController(
         viewModel.onProjectNameSelected(originalName)
     }
 
-    private fun evaluateEnteredProjectName(rawName: String) {
+    private fun evaluateEnteredProjectName(rawName: String, fromProjectListRefresh: Boolean = false) {
         val enteredName = rawName.trim()
         val existingList = viewModel.existingProjectNames.value ?: emptyList()
         val matchedName = existingList.firstOrNull { it.equals(enteredName, ignoreCase = true) }
-        viewModel.updateIsModifyingProjectFlag(matchedName != null)
 
         if (matchedName != null) {
             val changedApp = !matchedName.equals(activeAppKey, ignoreCase = true)
+            viewModel.updateIsModifyingProjectFlag(true)
             activeAppKey = matchedName
             activeAppWasExisting = true
             lastConfirmedExistingAppName = matchedName
@@ -743,15 +817,25 @@ class FileEditorProjectController(
                 draftBaseVersionKey = null
             }
             viewModel.onProjectNameSelected(matchedName)
-        } else {
-            activeAppWasExisting = false
-            clearVersionsUiImmediately()
-            viewModel.onProjectNameClearedOrNew()
-            isInModificationDraftMode = false
-            draftBaseVersionKey = null
-            if (!enteredName.equals(activeAppKey, ignoreCase = true)) {
-                loadVersionSlot(enteredName, VERSION_DRAFT)
-            }
+            return
+        }
+
+        // Ignore transient empty/incomplete async refreshes for the currently active project
+        if (fromProjectListRefresh &&
+            enteredName.equals(activeAppKey, ignoreCase = true) &&
+            (existingList.isEmpty() || doesActiveProjectExistOnDisk())
+        ) {
+            return
+        }
+
+        viewModel.updateIsModifyingProjectFlag(false)
+        activeAppWasExisting = false
+        clearVersionsUiImmediately()
+        viewModel.onProjectNameClearedOrNew()
+        isInModificationDraftMode = false
+        draftBaseVersionKey = null
+        if (!enteredName.equals(activeAppKey, ignoreCase = true)) {
+            loadVersionSlot(enteredName, VERSION_DRAFT)
         }
     }
 

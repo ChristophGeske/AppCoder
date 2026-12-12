@@ -99,6 +99,9 @@ open class EditorHandlerActivity : ProjectHandlerActivity(), IEditorHandler {
   var isCacheWarmupBuild: Boolean = false
     private set
 
+  var isRunningPostAssemblyAutoTests: Boolean = false
+    private set
+
   private var hasShownWarmupPopup: Boolean = false
 
   private var firstAutoBuildDialog: androidx.appcompat.app.AlertDialog? = null
@@ -125,6 +128,8 @@ open class EditorHandlerActivity : ProjectHandlerActivity(), IEditorHandler {
     private const val DEBUG_TAG = "AutoFixDebug"
     private const val TAG = "EditorHandlerActivity"
     private const val AI_FIX_RUN_DELAY_MS = 1200L
+    private const val POST_ASSEMBLY_AUTO_TEST_DELAY_MS = 350L
+
     const val EXTRA_AUTO_BUILD_PROJECT = "com.itsaky.androidide.AUTO_BUILD_PROJECT"
     const val EXTRA_EXPORT_SHAREABLE_APK = "com.itsaky.androidide.EXPORT_SHAREABLE_APK"
     const val EXTRA_EXPORT_VERSION_KEY = "com.itsaky.androidide.EXPORT_VERSION_KEY"
@@ -499,10 +504,13 @@ open class EditorHandlerActivity : ProjectHandlerActivity(), IEditorHandler {
     pendingInstallAfterAutoBuild = false
     isExportingShareableApk = false
     isCacheWarmupBuild = false
+    isRunningPostAssemblyAutoTests = false
     AutoFixStateManager.disableAutoFixMode()
     updateAutoFixModeIndicator()
     updateBuildButtonsVisualState(false)
     if (wasWarmup) {
+      com.itsaky.androidide.dialogs.ai.AppCoderSettingsStore(this).autoWarmupTriggeredOnce = false
+      com.itsaky.androidide.appcoder.setup.SetupForegroundService.stop(this)
       cleanupWarmupProjectDirAsync()
     }
   }
@@ -711,6 +719,8 @@ open class EditorHandlerActivity : ProjectHandlerActivity(), IEditorHandler {
 
     if (isCacheWarmupBuild) {
       dismissFirstAutoBuildPopup()
+      com.itsaky.androidide.dialogs.ai.AppCoderSettingsStore(this).autoWarmupTriggeredOnce = false
+      com.itsaky.androidide.appcoder.setup.SetupForegroundService.stop(this)
       isCacheWarmupBuild = false
       shouldAutoBuildOnInit = false
       pendingInstallAfterAutoBuild = false
@@ -731,6 +741,38 @@ open class EditorHandlerActivity : ProjectHandlerActivity(), IEditorHandler {
     val currentProjectFile: File? = try { projectManager.projectDir } catch (_: IllegalStateException) { null }
     val currentProjectName: String? = currentProjectFile?.name?.substringBeforeLast("_v")
     val projectsBaseDirPath: String? = currentProjectFile?.parentFile?.absolutePath
+
+    val isAutoTestFailure = isRunningPostAssemblyAutoTests ||
+            com.itsaky.androidide.appcoder.testing.AutoTestFlowCoordinator.isAutoTestTaskList(tasks)
+    if (isAutoTestFailure) {
+      isRunningPostAssemblyAutoTests = false
+      com.itsaky.androidide.appcoder.testing.AutoTestFlowCoordinator.handleTestFailure(
+        activity = this,
+        projectDir = currentProjectFile,
+        capturedLog = capturedLog,
+        onInstallAnyway = { installCompiledApkNow() },
+        onOpenAiMenu = { projName, baseDir, errText, focusPaste, awaitingFix ->
+          val intent = FileEditorActivity.newIntent(this, baseDir).apply {
+            putExtra(FileEditorActivity.EXTRA_PREFILL_APP_NAME, projName)
+            putExtra(FileEditorActivity.EXTRA_PREFILL_ERROR_TEXT, errText)
+            putExtra(FileEditorActivity.EXTRA_FOCUS_PASTE_STEP, focusPaste)
+            putExtra(FileEditorActivity.EXTRA_AWAITING_ERROR_FIX, awaitingFix)
+            putExtra(FileEditorActivity.EXTRA_IS_AUTO_RETRY_ATTEMPT, false)
+          }
+          aiActivityLauncher.launch(intent)
+        },
+        onAutoRetryApiFix = { projName, baseDir, combinedPrompt ->
+          requestAiEditorViaMainActivity(
+            projectsBaseDirPath = baseDir,
+            prefillName = projName,
+            prefillDescription = combinedPrompt,
+            isAutoRetryAttempt = true
+          )
+        },
+        onUpdateAutoFixIndicator = { updateAutoFixModeIndicator() }
+      )
+      return
+    }
 
     val wasAssemblyTask = tasks.orEmpty().any { it?.contains("assemble", ignoreCase = true) == true }
     if (!wasAssemblyTask) {
@@ -1045,6 +1087,66 @@ open class EditorHandlerActivity : ProjectHandlerActivity(), IEditorHandler {
     }
   }
 
+  fun shouldDeferInstallForAutoTests(): Boolean {
+    if (isCacheWarmupBuild || isExportingShareableApk || isRunningPostAssemblyAutoTests) return false
+    val settings = com.itsaky.androidide.dialogs.ai.AppCoderSettingsStore(this)
+    if (!settings.autoTestGeneratedApps) return false
+    val projectDir = try { ProjectManagerImpl.getInstance().projectDir } catch (_: Throwable) { null }
+    return com.itsaky.androidide.appcoder.testing.AutoTestFlowCoordinator.hasUnitTestsToRun(projectDir)
+  }
+
+  fun startPostAssemblyAutoTests() {
+    skipNextQuickRunInstall = true
+    isRunningPostAssemblyAutoTests = true
+    lifecycleScope.launch(Dispatchers.Main) {
+      Toast.makeText(this@EditorHandlerActivity, "Build OK! Running automated unit tests...", Toast.LENGTH_SHORT).show()
+      delay(POST_ASSEMBLY_AUTO_TEST_DELAY_MS)
+      if (isFinishing || isDestroyed || !isRunningPostAssemblyAutoTests) return@launch
+
+      val buildService = com.itsaky.androidide.lookup.Lookup.getDefault()
+        .lookup(com.itsaky.androidide.projects.builder.BuildService.KEY_BUILD_SERVICE)
+      if (buildService == null) {
+        isRunningPostAssemblyAutoTests = false
+        installCompiledApkNow()
+        return@launch
+      }
+
+      try {
+        buildService.executeTasks(com.itsaky.androidide.appcoder.testing.AutoTestConfig.GRADLE_UNIT_TEST_TASK)
+      } catch (t: Throwable) {
+        Log.e(TAG, "Failed to start automated unit tests; falling back to APK install.", t)
+        isRunningPostAssemblyAutoTests = false
+        installCompiledApkNow()
+      }
+    }
+  }
+
+  fun handleAutoTestBuildSuccess() {
+    isRunningPostAssemblyAutoTests = false
+    val activeVersionKey = com.itsaky.androidide.appcoder.build.ProjectVersionSnapshotter
+      .snapshotVerifiedBuildIfNeeded(this)
+    showPostBuildShareOffer(activeVersionKey)
+
+    shouldAutoBuildOnInit = false
+    pendingInstallAfterAutoBuild = false
+    AutoFixStateManager.disableAutoFixMode()
+    updateAutoFixModeIndicator()
+    flashSuccess(R.string.build_status_sucess)
+
+    installCompiledApkNow()
+  }
+
+  private fun installCompiledApkNow() {
+    lifecycleScope.launch {
+      val apkFile = findApk()
+      if (apkFile != null) {
+        installBuiltApkWithBackgroundSupport(apkFile)
+      } else {
+        Toast.makeText(this@EditorHandlerActivity, "Build OK, but couldn't find APK to install.", Toast.LENGTH_LONG).show()
+      }
+    }
+  }
+
   private fun showBuildReadyInstallNotification(apkFile: File, alreadyTriggeredOverlay: Boolean) {
     try {
       val nm = getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
@@ -1158,6 +1260,8 @@ open class EditorHandlerActivity : ProjectHandlerActivity(), IEditorHandler {
 
   fun handleCacheWarmupBuildSuccess() {
     dismissFirstAutoBuildPopup()
+    com.itsaky.androidide.dialogs.ai.AppCoderSettingsStore(this).gradleCacheWarmedUp = true
+    com.itsaky.androidide.appcoder.setup.SetupForegroundService.completeWithNotification(this)
     skipNextQuickRunInstall = true
     isCacheWarmupBuild = false
     shouldAutoBuildOnInit = false

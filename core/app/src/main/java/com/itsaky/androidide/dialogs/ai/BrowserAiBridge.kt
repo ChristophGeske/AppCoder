@@ -7,6 +7,12 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
+import com.itsaky.androidide.appcoder.testing.AutoTestConfig
+import com.itsaky.androidide.appcoder.testing.AutoTestPromptGuide
+import com.itsaky.androidide.appcoder.tools.AiToolParser
+import com.itsaky.androidide.appcoder.tools.AiToolPromptRenderer
+import com.itsaky.androidide.appcoder.tools.AiToolRegistry
+import com.itsaky.androidide.appcoder.tools.ToolPromptContext
 import com.itsaky.androidide.dialogs.AiCodePatch
 import com.itsaky.androidide.dialogs.FileModifications
 import com.itsaky.androidide.dialogs.ProjectFileUtils
@@ -63,14 +69,6 @@ object BrowserAiBridge {
         """(?:={3,}|<{2,})\s*DELETE\s*:\s*([^\n=<>]+?)\s*(?:={3,}|>{2,})""",
         RegexOption.IGNORE_CASE
     )
-    private val DOWNLOAD_ASSET_REGEX = Regex(
-        """(?:={3,}|<{2,})\s*DOWNLOAD[_\s-]?ASSET\s*:\s*([^\n|<>]+?)\s*\|\s*(https?://[^\n=<>]+?)\s*(?:={3,}|>{2,})""",
-        RegexOption.IGNORE_CASE
-    )
-    private val REQUEST_USER_ASSETS_REGEX = Regex(
-        """(?:={3,}|<{2,})\s*REQUEST[_\s-]?USER[_\s-]?ASSETS\s*:\s*([^\n=<>]+?)\s*(?:={3,}|>{2,})""",
-        RegexOption.IGNORE_CASE
-    )
     private val HAS_MORE_REGEX = Regex(
         """(?:={3,}|<{2,})\s*HAS[_\s-]?MORE\s*:\s*(true|false)\s*(?:={3,}|>{2,})""",
         RegexOption.IGNORE_CASE
@@ -112,10 +110,8 @@ object BrowserAiBridge {
         "Short 1-3 sentence summary of what this batch added or fixed.",
         "Brief summary of the fix.",
         "===FILE: relative/path/File.kt===",
-        "===FILE: path===",
-        "[https://direct-free-image-url.com/asset.png](https://direct-free-image-url.com/asset.png)",
-        "Short question explaining what images/files to pick"
-    )
+        "===FILE: path==="
+    ) + AiToolRegistry.TEMPLATE_PLACEHOLDER_MARKERS
 
     private val PROMPT_HEADER_MARKERS = listOf(
         "STRICT OUTPUT FORMAT (PUT THE ENTIRE RESPONSE INSIDE ONE PLAIN CODE BLOCK",
@@ -137,8 +133,7 @@ object BrowserAiBridge {
         val hasFileOps = FILE_BLOCK_REGEX.containsMatchIn(blockBody) ||
                 PATCH_BLOCK_REGEX.containsMatchIn(blockBody) ||
                 DELETE_REGEX.containsMatchIn(blockBody) ||
-                DOWNLOAD_ASSET_REGEX.containsMatchIn(blockBody) ||
-                REQUEST_USER_ASSETS_REGEX.containsMatchIn(blockBody)
+                AiToolParser.containsToolMarker(blockBody)
         if (hasFileOps) return true
         val trimmed = blockBody.trim()
         return trimmed.contains("{") && trimmed.contains("}")
@@ -178,8 +173,7 @@ object BrowserAiBridge {
         if (TYPE_APP_CODE_REGEX.containsMatchIn(text)) return PastedContentKind.APP_CODE
         if (START_MARKER_REGEX.containsMatchIn(text) ||
             OPEN_FILE_TAG_REGEX.containsMatchIn(text) ||
-            DOWNLOAD_ASSET_REGEX.containsMatchIn(text) ||
-            REQUEST_USER_ASSETS_REGEX.containsMatchIn(text)
+            AiToolParser.containsToolMarker(text)
         ) {
             return PastedContentKind.APP_CODE
         }
@@ -188,6 +182,7 @@ object BrowserAiBridge {
                 text.contains("Execution failed for task", ignoreCase = true) ||
                 text.contains("Unresolved reference:", ignoreCase = true) ||
                 text.contains("=== CRASH STACK TRACE ===") ||
+                text.contains("=== AUTOMATED UNIT TEST FAILURES") ||
                 Regex("""^e:\s+file://""", RegexOption.MULTILINE).containsMatchIn(text)
         if (looksLikeError) return PastedContentKind.COMPILER_ERROR
         return PastedContentKind.PLAIN_TEXT
@@ -242,6 +237,7 @@ object BrowserAiBridge {
                     put("required", JSONArray().put("targetPath").put("url"))
                 })
             })
+            put("toolCalls", AiToolRegistry.buildToolCallsJsonSchema())
             put("hasMore", JSONObject().put("type", "boolean"))
             put("remainingFiles", JSONObject().apply {
                 put("type", "array")
@@ -263,7 +259,8 @@ object BrowserAiBridge {
     private fun appendFormatAndBatchingRules(
         sb: StringBuilder,
         packageName: String,
-        batchPreset: BatchSizePreset
+        batchPreset: BatchSizePreset,
+        toolContext: ToolPromptContext
     ) {
         sb.appendLine("BATCHING RULES:")
         if (batchPreset.isOneShot) {
@@ -275,14 +272,12 @@ object BrowserAiBridge {
             sb.appendLine("- If more files are needed after this batch, set ===HAS_MORE: true=== and list the remaining relative paths in ===REMAINING_FILES: ...===. Otherwise set ===HAS_MORE: false===.")
         }
         sb.appendLine()
-        sb.appendLine("ASSETS & GALLERY TOOLS (CHOOSE THE RIGHT OPTION AUTOMATICALLY):")
-        sb.appendLine("1. Browse ALL phone photos at runtime (e.g., general gallery/viewer): Do NOT ask AppCoder for files — simply request READ_MEDIA_IMAGES / READ_EXTERNAL_STORAGE in the generated app and query MediaStore.")
-        sb.appendLine("2. Bundle SPECIFIC user images/audio into the app (e.g., swipe app of favorite photos, custom logo): If not already listed under PROJECT ASSETS below, emit:")
-        sb.appendLine("   ===REQUEST_USER_ASSETS: target=app/src/main/res/drawable | multiple=true | includeImages=false | prompt=Short question explaining what images/files to pick===")
-        sb.appendLine("   (Set includeImages=true ONLY if you need to visually inspect the images; otherwise keep includeImages=false so AppCoder returns just the exact R.drawable.* names.)")
-        sb.appendLine("3. Download FREE online images/audio directly into the project (e.g., Wikimedia Commons / CC0 direct file URLs): Emit alongside your code:")
-        sb.appendLine("   ===DOWNLOAD_ASSET: app/src/main/res/drawable/my_asset.png | [https://direct-free-image-url.com/asset.png===](https://direct-free-image-url.com/asset.png===)")
-        sb.appendLine("   (AppCoder downloads each URL silently before compiling. No message back means all downloads succeeded — AppCoder will ONLY reply if a URL fails so you can replace just that URL.)")
+        sb.append(AiToolPromptRenderer.renderCapabilitiesSection(toolContext))
+        val testGuide = AutoTestPromptGuide.renderIfEnabled(packageName, toolContext.autoTestEnabled)
+        if (testGuide.isNotBlank()) {
+            sb.appendLine()
+            sb.append(testGuide)
+        }
         sb.appendLine()
         sb.appendLine("STRICT OUTPUT FORMAT (PUT THE ENTIRE RESPONSE INSIDE ONE PLAIN CODE BLOCK — NO JSON):")
         sb.appendLine("```text")
@@ -358,17 +353,22 @@ object BrowserAiBridge {
         packageName: String,
         existingProjectDir: File?,
         errorContext: String? = null,
-        batchPreset: BatchSizePreset = BatchSizePreset.MEDIUM
+        batchPreset: BatchSizePreset = BatchSizePreset.MEDIUM,
+        autoTestEnabled: Boolean = AutoTestConfig.DEFAULT_AUTO_TEST_ENABLED
     ): String {
         val safePackage = sanitizePackageName(packageName, appName)
         val isExisting = existingProjectDir != null && existingProjectDir.exists() && existingProjectDir.isDirectory
         val isErrorFix = !errorContext.isNullOrBlank()
-        val projectAssets = AssetManagerHelper.listProjectAssets(existingProjectDir)
+        val toolContext = ToolPromptContext(
+            existingProjectAssets = AssetManagerHelper.listProjectAssets(existingProjectDir),
+            isModifyingExistingProject = isExisting,
+            autoTestEnabled = autoTestEnabled
+        )
 
         return buildString {
             appendLine("You are an expert Android Kotlin developer generating directly usable code for AppCoder.")
             appendLine()
-            appendFormatAndBatchingRules(this, safePackage, batchPreset)
+            appendFormatAndBatchingRules(this, safePackage, batchPreset, toolContext)
             appendLine()
             appendLine("PROJECT DETAILS:")
             appendLine("- App Name: $appName")
@@ -377,12 +377,6 @@ object BrowserAiBridge {
             appendLine("- IMPORTANT: NEVER set compileSdk above 34 (only SDK 34 is installed on-device).")
             appendLine("- IMPORTANT: NEVER edit, duplicate, or delete AppCoderDevBridge.kt.")
             appendLine()
-
-            if (projectAssets.isNotEmpty()) {
-                appendLine("PROJECT ASSETS ALREADY ON DISK (use these exact resource IDs/paths):")
-                projectAssets.forEach { appendLine("- $it") }
-                appendLine()
-            }
 
             if (isErrorFix) {
                 appendLine("BUILD / RUNTIME ERROR TO FIX:")
@@ -427,7 +421,7 @@ object BrowserAiBridge {
         if (batchPreset.isOneShot) {
             appendLine("Please send ALL remaining files in Batch $batchNumber now (NEVER truncate a file mid-way).")
         } else {
-            appendLine("Please send Batch $batchNumber now (soft limit: max ${batchPreset.maxFiles} complete files / ~${batchPreset.maxLines} lines, ${batchPreset.tokenHint}; NEVER truncate a file mid-way).")
+            appendLine("Please send Batch $batchNumber now (soft limit: max${batchPreset.maxFiles} complete files / ~${batchPreset.maxLines} lines,${batchPreset.tokenHint}; NEVER truncate a file mid-way).")
         }
         if (remainingFiles.isNotEmpty()) {
             appendLine("Remaining files to cover: ${remainingFiles.joinToString(", ")}")
@@ -448,13 +442,19 @@ object BrowserAiBridge {
         remainingFiles: List<String>,
         packageName: String,
         projectDir: File?,
-        batchPreset: BatchSizePreset = BatchSizePreset.ONE_SHOT
+        batchPreset: BatchSizePreset = BatchSizePreset.ONE_SHOT,
+        autoTestEnabled: Boolean = AutoTestConfig.DEFAULT_AUTO_TEST_ENABLED
     ): String {
         val safePackage = sanitizePackageName(packageName, appName)
+        val toolContext = ToolPromptContext(
+            existingProjectAssets = AssetManagerHelper.listProjectAssets(projectDir),
+            isModifyingExistingProject = projectDir != null && projectDir.isDirectory,
+            autoTestEnabled = autoTestEnabled
+        )
         return buildString {
             appendLine("You are an expert Android Kotlin developer taking over an in-progress AppCoder project at Batch #$batchNumber (switched from a previous AI model/chat).")
             appendLine()
-            appendFormatAndBatchingRules(this, safePackage, batchPreset)
+            appendFormatAndBatchingRules(this, safePackage, batchPreset, toolContext)
             appendLine()
             appendLine("PROJECT DETAILS:")
             appendLine("- App Name: $appName")
@@ -599,7 +599,7 @@ object BrowserAiBridge {
     private fun tryResumeWebBrowser(context: Context): Boolean {
         return try {
             val pm = context.packageManager
-            val probe = Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com")).apply {
+            val probe = Intent(Intent.ACTION_VIEW, Uri.parse("[https://example.com](https://example.com)")).apply {
                 addCategory(Intent.CATEGORY_BROWSABLE)
             }
             val resolved = pm.resolveActivity(probe, android.content.pm.PackageManager.MATCH_DEFAULT_ONLY)
@@ -633,9 +633,9 @@ object BrowserAiBridge {
         packageName: String,
         errorLog: String
     ): String = buildString {
-        appendLine("The build for '$appName' ($packageName) failed in AppCoder. Please fix this error in our current project:")
+        appendLine("The build or automated tests for '$appName' ($packageName) failed in AppCoder. Please fix this error in our current project:")
         appendLine()
-        appendLine("=== BUILD / RUNTIME ERROR ===")
+        appendLine("=== BUILD / RUNTIME / TEST ERROR ===")
         appendLine(errorLog.trim())
         appendLine("=== END ERROR ===")
         appendLine()
@@ -698,47 +698,13 @@ object BrowserAiBridge {
         val hasMarkers = START_MARKER_REGEX.containsMatchIn(normalized) ||
                 OPEN_FILE_TAG_REGEX.containsMatchIn(normalized) ||
                 PATCH_BLOCK_REGEX.containsMatchIn(normalized) ||
-                DOWNLOAD_ASSET_REGEX.containsMatchIn(normalized) ||
-                REQUEST_USER_ASSETS_REGEX.containsMatchIn(normalized)
+                AiToolParser.containsToolMarker(normalized)
 
         if (hasMarkers) {
             return parseMarkerFormat(normalized, repairPrompt)
         }
 
         return parseJsonFormat(normalized, repairPrompt)
-    }
-
-    private fun parseUserAssetRequestSpec(spec: String): UserAssetRequest {
-        var targetDir = "app/src/main/res/drawable"
-        var allowMultiple = true
-        var includeImages = false
-        var prompt = ""
-
-        val parts = spec.split('|').map { it.trim() }.filter { it.isNotBlank() }
-        for (part in parts) {
-            val eqIdx = part.indexOf('=')
-            if (eqIdx > 0) {
-                val key = part.substring(0, eqIdx).trim().lowercase()
-                val value = part.substring(eqIdx + 1).trim()
-                when (key) {
-                    "target", "dir", "targetdir" -> if (value.isNotBlank()) targetDir = value
-                    "multiple", "allowmultiple" -> allowMultiple = !value.equals("false", ignoreCase = true)
-                    "count" -> allowMultiple = !value.equals("single", ignoreCase = true) && value != "1"
-                    "includeimages", "includeimagesformodel", "sendimages" ->
-                        includeImages = value.equals("true", ignoreCase = true)
-                    "prompt", "message", "description" -> if (value.isNotBlank()) prompt = value
-                }
-            } else if (prompt.isBlank()) {
-                prompt = part
-            }
-        }
-
-        return UserAssetRequest(
-            targetDir = targetDir,
-            allowMultiple = allowMultiple,
-            includeImagesForModel = includeImages,
-            prompt = prompt.ifBlank { "Select images or files from your phone to include in this app." }
-        )
     }
 
     private fun parseMarkerFormat(normalized: String, repairPrompt: String): ParseResult {
@@ -787,7 +753,6 @@ object BrowserAiBridge {
         val filesToWrite = linkedMapOf<String, String>()
         val filesToPatch = linkedMapOf<String, List<AiCodePatch>>()
         val filesToDelete = mutableListOf<String>()
-        val assetsToDownload = mutableListOf<AssetDownloadRequest>()
 
         for (match in FILE_BLOCK_REGEX.findAll(body)) {
             val path = cleanExtractedPath(match.groupValues[1])
@@ -819,23 +784,9 @@ object BrowserAiBridge {
             if (path.isNotBlank()) filesToDelete.add(path)
         }
 
-        for (dlMatch in DOWNLOAD_ASSET_REGEX.findAll(body)) {
-            val targetPath = cleanExtractedPath(dlMatch.groupValues[1])
-            val url = dlMatch.groupValues[2].trim()
-            if (targetPath.isNotBlank() && url.isNotBlank()) {
-                assetsToDownload.add(AssetDownloadRequest(targetPath, url))
-            }
-        }
+        val parsedTools = AiToolParser.parseMarkerTools(body)
 
-        val userAssetsReq = REQUEST_USER_ASSETS_REGEX.find(body)
-            ?.groupValues?.get(1)
-            ?.trim()
-            ?.takeIf { it.isNotBlank() }
-            ?.let { parseUserAssetRequestSpec(it) }
-
-        if (filesToWrite.isEmpty() && filesToPatch.isEmpty() && filesToDelete.isEmpty() &&
-            assetsToDownload.isEmpty() && userAssetsReq == null
-        ) {
+        if (filesToWrite.isEmpty() && filesToPatch.isEmpty() && filesToDelete.isEmpty() && parsedTools.isEmpty) {
             val trimmedBody = body.trim()
             if (trimmedBody.contains("{") && trimmedBody.contains("}")) {
                 val jsonAttempt = parseJsonFormat(trimmedBody, repairPrompt)
@@ -879,8 +830,9 @@ object BrowserAiBridge {
                 conclusion = conclusion,
                 hasMore = hasMore,
                 remainingFiles = remainingFiles,
-                assetsToDownload = assetsToDownload,
-                requestUserAssets = userAssetsReq
+                assetsToDownload = parsedTools.assetsToDownload,
+                requestUserAssets = parsedTools.requestUserAssets,
+                toolCalls = parsedTools.toolCalls
             )
         )
     }
@@ -983,13 +935,21 @@ object BrowserAiBridge {
             val prompt = obj.optString("prompt", "").trim()
             if (prompt.isNotBlank()) {
                 UserAssetRequest(
-                    targetDir = obj.optString("targetDir", "app/src/main/res/drawable").ifBlank { "app/src/main/res/drawable" },
+                    targetDir = obj.optString("targetDir", AiToolRegistry.DEFAULT_DRAWABLE_DIR)
+                        .ifBlank { AiToolRegistry.DEFAULT_DRAWABLE_DIR },
                     allowMultiple = obj.optBoolean("allowMultiple", true),
                     includeImagesForModel = obj.optBoolean("includeImagesForModel", false),
                     prompt = prompt
                 )
             } else null
         }
+
+        val parsedJsonTools = AiToolParser.parseJsonToolCalls(
+            root.optJSONArray("toolCalls") ?: root.optJSONArray("tool_calls")
+        )
+        val mergedDownloads = (assetsToDownload + parsedJsonTools.assetsToDownload)
+            .distinctBy { "${it.targetPath}|${it.url}" }
+        val mergedUserAssets = requestUserAssets ?: parsedJsonTools.requestUserAssets
 
         val moreArr = root.optJSONArray("requestMoreFiles") ?: root.optJSONArray("request_more_files")
         if (moreArr != null) {
@@ -1011,7 +971,7 @@ object BrowserAiBridge {
         val conclusion = root.optString("conclusion", "").ifBlank { root.optString("summary", "") }.ifBlank { null }
 
         if (filesToWrite.isEmpty() && filesToPatch.isEmpty() && filesToDelete.isEmpty() &&
-            assetsToDownload.isEmpty() && requestUserAssets == null
+            mergedDownloads.isEmpty() && mergedUserAssets == null && parsedJsonTools.isEmpty
         ) {
             return ParseResult.Failure(
                 userTitle = "No Files Found in Output",
@@ -1029,8 +989,9 @@ object BrowserAiBridge {
                 conclusion = conclusion,
                 hasMore = hasMore,
                 remainingFiles = remainingFiles,
-                assetsToDownload = assetsToDownload,
-                requestUserAssets = requestUserAssets
+                assetsToDownload = mergedDownloads,
+                requestUserAssets = mergedUserAssets,
+                toolCalls = parsedJsonTools.toolCalls
             )
         )
     }

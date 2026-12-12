@@ -46,7 +46,8 @@ data class FileModifications(
     val hasMore: Boolean = false,
     val remainingFiles: List<String> = emptyList(),
     val assetsToDownload: List<com.itsaky.androidide.dialogs.ai.AssetDownloadRequest> = emptyList(),
-    val requestUserAssets: com.itsaky.androidide.dialogs.ai.UserAssetRequest? = null
+    val requestUserAssets: com.itsaky.androidide.dialogs.ai.UserAssetRequest? = null,
+    val toolCalls: List<com.itsaky.androidide.appcoder.tools.AiToolCall> = emptyList()
 )
 
 data class DowngradeData(

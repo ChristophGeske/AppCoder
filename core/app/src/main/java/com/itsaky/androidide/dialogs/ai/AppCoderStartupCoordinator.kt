@@ -2,6 +2,8 @@ package com.itsaky.androidide.dialogs.ai
 
 import java.io.File
 
+import java.util.Locale
+
 data class ToolchainStatus(
     val hasJdk: Boolean,
     val hasAndroidHome: Boolean,
@@ -56,17 +58,36 @@ object OnboardingToolchainValidator {
             hasPlatforms = hasPlatforms
         )
     }
+
+    const val MIN_RECOMMENDED_FREE_BYTES: Long = 4L * 1024L * 1024L * 1024L // 4 GB
+    private const val BYTES_PER_GB: Double = 1024.0 * 1024.0 * 1024.0
+
+    fun formatIncompleteSetupMessage(
+        missingComponents: List<String>,
+        usableBytes: Long
+    ): String {
+        val missingList = missingComponents.joinToString("\n• ", prefix = "• ")
+        val storageNote = if (usableBytes in 0L until MIN_RECOMMENDED_FREE_BYTES) {
+            val freeGb = String.format(Locale.US, "%.1f", usableBytes / BYTES_PER_GB)
+            "Low free storage detected ($freeGb GB available; at least 4 GB recommended). Free up space, ensure a stable Wi-Fi connection, keep the terminal screen open, and tap Retry Setup."
+        } else {
+            "Ensure a stable Wi-Fi connection, keep the terminal screen open until setup exits, and tap Retry Setup."
+        }
+        return "Some required Android build tools did not finish installing:\n\n$missingList\n\n$storageNote"
+    }
 }
 
 data class OnboardingFlowState(
     val isDeviceBlocked: Boolean = false,
     val isPromptCurrentlyOpen: Boolean = false,
     val isTerminalRunning: Boolean = false,
+    val isLoadingToolchain: Boolean = false,
     val hasLaunchedNextScreen: Boolean = false,
     val userPausedRequiredPrompt: Boolean = false,
     val hasAutoLaunchedTerminal: Boolean = false,
     val permissionSnapshot: PermissionSnapshot,
     val dismissedOptionalPermissions: Set<String> = emptySet(),
+    val isPermissionsStepConfirmed: Boolean = false,
     val toolchainStatus: ToolchainStatus,
     val hasPendingExternalChatReturn: Boolean = false,
     val shouldAutoStartWarmup: Boolean = false
@@ -86,36 +107,33 @@ object OnboardingFlowCoordinator {
 
     fun shouldMarkPermissionsFlowCompleted(
         snapshot: PermissionSnapshot,
-        dismissedOptionalPermissions: Set<String>
+        isPermissionsStepConfirmed: Boolean
     ): Boolean {
-        return snapshot.hasAllRequiredPermissions() &&
-                StartupPermissionPlanner.nextStep(snapshot, dismissedOptionalPermissions) == null
+        return snapshot.hasAllPermissionsIncludingOptional() ||
+                (snapshot.hasAllRequiredPermissions() && isPermissionsStepConfirmed)
     }
 
     fun decideNextAction(state: OnboardingFlowState): OnboardingAction {
-        // Hard guard: never advance, start setup, or start building while a popup/settings screen or terminal is active
         if (state.isDeviceBlocked ||
             state.hasLaunchedNextScreen ||
             state.isTerminalRunning ||
+            state.isLoadingToolchain ||
             state.isPromptCurrentlyOpen
         ) {
             return OnboardingAction.Wait
         }
 
-        // 1. Always finish permission prompts BEFORE setup or builds
-        val nextPermission = StartupPermissionPlanner.nextStep(
-            snapshot = state.permissionSnapshot,
-            dismissedOptional = state.dismissedOptionalPermissions
-        )
-        if (nextPermission != null) {
-            if (nextPermission.isRequired && state.userPausedRequiredPrompt) {
-                return OnboardingAction.Wait
-            }
-            return OnboardingAction.PromptPermission(nextPermission)
+        // 1. Never launch setup or builds if any required permission is missing
+        if (!state.permissionSnapshot.hasAllRequiredPermissions()) {
+            return OnboardingAction.Wait
         }
 
-        // 2. Hard invariant: never launch setup or builds if any required permission is missing
-        if (!state.permissionSnapshot.hasAllRequiredPermissions()) {
+        // 2. Only auto-continue when ALL 3 permissions (including optional Notifications) are granted,
+        //    OR when the user explicitly tapped the checkmark with the 2 required permissions granted.
+        val canProceedPastPermissions =
+            state.permissionSnapshot.hasAllPermissionsIncludingOptional() ||
+                    state.isPermissionsStepConfirmed
+        if (!canProceedPastPermissions) {
             return OnboardingAction.Wait
         }
 

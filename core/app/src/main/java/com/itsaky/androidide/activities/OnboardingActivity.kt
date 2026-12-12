@@ -16,7 +16,6 @@ import com.itsaky.androidide.R.string
 import com.itsaky.androidide.app.configuration.IDEBuildConfigProvider
 import com.itsaky.androidide.app.configuration.IJdkDistributionProvider
 import com.itsaky.androidide.dialogs.FileEditorActivity
-import com.itsaky.androidide.dialogs.ai.AppCoderPermissionFlow
 import com.itsaky.androidide.dialogs.ai.AppCoderSettingsStore
 import com.itsaky.androidide.dialogs.ai.GradleCacheWarmupLauncher
 import com.itsaky.androidide.dialogs.ai.OnboardingAction
@@ -45,20 +44,17 @@ import kotlinx.coroutines.withContext
 class OnboardingActivity : AppIntro2() {
 
   private lateinit var settingsStore: AppCoderSettingsStore
-  private lateinit var permissionFlow: AppCoderPermissionFlow
 
   private var isDeviceBlocked = false
   private var hasLoadedJdkOnce = false
+  private var isShowingPermissionsSlide = false
+  private var userConfirmedPermissionsStep = false
+
+  @Volatile private var isReloadingToolchain = false
   private var hasAutoLaunchedTerminal = false
   private var isTerminalRunning = false
   private var isLaunchingNextScreen = false
   private var incompleteSetupDialog: AlertDialog? = null
-
-  private val runtimePermissionLauncher = registerForActivityResult(
-    ActivityResultContracts.RequestPermission()
-  ) { isGranted ->
-    permissionFlow.onRuntimePermissionResult(isGranted)
-  }
 
   private val terminalActivityCallback = registerForActivityResult(
     ActivityResultContracts.StartActivityForResult()
@@ -81,6 +77,7 @@ class OnboardingActivity : AppIntro2() {
     private const val TAG = "OnboardingActivity"
     private const val KEY_ARCHCONFIG_WARNING_IS_SHOWN = "ide.archConfig.experimentalWarning.isShown"
     private const val STATE_AUTO_LAUNCHED_TERMINAL = "state_auto_launched_terminal"
+    private const val STATE_USER_CONFIRMED_PERMISSIONS = "state_user_confirmed_permissions"
   }
 
   override fun onCreate(savedInstanceState: Bundle?) {
@@ -89,16 +86,9 @@ class OnboardingActivity : AppIntro2() {
     super.onCreate(savedInstanceState)
 
     hasAutoLaunchedTerminal = savedInstanceState?.getBoolean(STATE_AUTO_LAUNCHED_TERMINAL, false) ?: false
+    userConfirmedPermissionsStep = savedInstanceState?.getBoolean(STATE_USER_CONFIRMED_PERMISSIONS, false) ?: false
 
     settingsStore = AppCoderSettingsStore(this)
-    permissionFlow = AppCoderPermissionFlow(
-      activity = this,
-      settings = settingsStore,
-      runtimePermissionLauncher = runtimePermissionLauncher,
-      onStateChanged = {
-        evaluateStartupFlow()
-      }
-    )
 
     setSwipeLock(true)
     setTransformer(AppIntroPageTransformerType.Fade)
@@ -146,9 +136,15 @@ class OnboardingActivity : AppIntro2() {
       return
     }
 
-    if (!PermissionsFragment.areAllPermissionsGranted(this)) {
+    val initialSnapshot = StartupPermissionPlanner.captureSnapshot(this)
+    val needsPermissionsSlide = !initialSnapshot.hasAllRequiredPermissions() ||
+            (!settingsStore.permissionsFlowCompleted && !initialSnapshot.hasAllPermissionsIncludingOptional())
+
+    if (needsPermissionsSlide) {
+      isShowingPermissionsSlide = true
       addSlide(PermissionsFragment.newInstance(this))
     } else {
+      isShowingPermissionsSlide = false
       addSlide(IdeSetupConfigurationFragment.newInstance(this))
     }
   }
@@ -156,13 +152,12 @@ class OnboardingActivity : AppIntro2() {
   override fun onSaveInstanceState(outState: Bundle) {
     super.onSaveInstanceState(outState)
     outState.putBoolean(STATE_AUTO_LAUNCHED_TERMINAL, hasAutoLaunchedTerminal)
+    outState.putBoolean(STATE_USER_CONFIRMED_PERMISSIONS, userConfirmedPermissionsStep)
   }
 
   override fun onResume() {
     super.onResume()
-    permissionFlow.onActivityResumed()
-    if (isLaunchingNextScreen || isDeviceBlocked || isTerminalRunning) return
-
+    if (isLaunchingNextScreen || isDeviceBlocked || isTerminalRunning || isReloadingToolchain) return
     if (!hasLoadedJdkOnce) {
       hasLoadedJdkOnce = true
       reloadJdkDistInfo {
@@ -175,7 +170,6 @@ class OnboardingActivity : AppIntro2() {
 
   override fun onDestroy() {
     super.onDestroy()
-    permissionFlow.dismiss()
     runCatching { incompleteSetupDialog?.dismiss() }
     incompleteSetupDialog = null
     activityScope.cancel("Activity is being destroyed")
@@ -197,6 +191,10 @@ class OnboardingActivity : AppIntro2() {
       return
     }
 
+    // User explicitly tapped the lower-right checkmark with the 2 required permissions granted
+    userConfirmedPermissionsStep = true
+    settingsStore.permissionsFlowCompleted = true
+
     val toolchain = OnboardingToolchainValidator.inspect(
       installedJdkCount = IJdkDistributionProvider.getInstance().installedDistributions.size,
       androidHome = Environment.ANDROID_HOME
@@ -209,14 +207,20 @@ class OnboardingActivity : AppIntro2() {
     evaluateStartupFlow()
   }
 
+  fun onPermissionsChecklistUpdated() {
+    if (!isLaunchingNextScreen && !isDeviceBlocked && !isTerminalRunning && !isReloadingToolchain) {
+      evaluateStartupFlow()
+    }
+  }
+
   private fun evaluateStartupFlow() {
     if (isFinishing || isDestroyed || isLaunchingNextScreen) return
     if (incompleteSetupDialog?.isShowing == true) return
 
     val snapshot = StartupPermissionPlanner.captureSnapshot(this)
-    val dismissedOptional = permissionFlow.dismissedOptionalIds()
+    val isConfirmed = !isShowingPermissionsSlide || userConfirmedPermissionsStep || settingsStore.permissionsFlowCompleted
 
-    if (OnboardingFlowCoordinator.shouldMarkPermissionsFlowCompleted(snapshot, dismissedOptional)) {
+    if (OnboardingFlowCoordinator.shouldMarkPermissionsFlowCompleted(snapshot, isConfirmed)) {
       settingsStore.permissionsFlowCompleted = true
     }
 
@@ -228,27 +232,27 @@ class OnboardingActivity : AppIntro2() {
     val projectsDir = Environment.PROJECTS_DIR
     val state = OnboardingFlowState(
       isDeviceBlocked = isDeviceBlocked,
-      isPromptCurrentlyOpen = permissionFlow.isPromptInProgress,
+      isPromptCurrentlyOpen = false,
       isTerminalRunning = isTerminalRunning,
+      isLoadingToolchain = isReloadingToolchain,
       hasLaunchedNextScreen = isLaunchingNextScreen,
-      userPausedRequiredPrompt = permissionFlow.userPausedRequiredPrompt,
+      userPausedRequiredPrompt = false,
       hasAutoLaunchedTerminal = hasAutoLaunchedTerminal,
       permissionSnapshot = snapshot,
-      dismissedOptionalPermissions = dismissedOptional,
+      isPermissionsStepConfirmed = isConfirmed,
       toolchainStatus = toolchain,
       hasPendingExternalChatReturn = settingsStore.hasPendingExternalChatReturn(),
       shouldAutoStartWarmup = GradleCacheWarmupLauncher.shouldAutoStartWarmup(
         settings = settingsStore,
         projectsBaseDir = projectsDir,
-        hasStoragePermission = snapshot.hasStorage
+        hasStoragePermission = snapshot.hasStorage,
+        gradleCacheDir = GradleCacheWarmupLauncher.resolveDefaultGradleCacheDir(Environment.ANDROID_HOME)
       )
     )
 
     when (val action = OnboardingFlowCoordinator.decideNextAction(state)) {
       OnboardingAction.Wait -> Unit
-      is OnboardingAction.PromptPermission -> {
-        permissionFlow.promptStep(action.step, snapshot)
-      }
+      is OnboardingAction.PromptPermission -> Unit
       OnboardingAction.LaunchTerminalSetup -> {
         launchTerminalSetupNow()
       }
@@ -257,11 +261,12 @@ class OnboardingActivity : AppIntro2() {
       }
       OnboardingAction.OpenExternalChatReturn -> {
         isLaunchingNextScreen = true
-        val pendingApp = settingsStore.consumePendingExternalChatReturnApp()
-        if (!pendingApp.isNullOrBlank()) {
+        val handoff = settingsStore.getPendingExternalChatHandoff()
+        if (handoff != null) {
           val intent = FileEditorActivity.newIntent(this, projectsDir.absolutePath).apply {
-            putExtra(FileEditorActivity.EXTRA_PREFILL_APP_NAME, pendingApp)
+            putExtra(FileEditorActivity.EXTRA_PREFILL_APP_NAME, handoff.appName)
             putExtra(FileEditorActivity.EXTRA_FOCUS_PASTE_STEP, true)
+            addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
           }
           startActivity(intent)
           finish()
@@ -270,18 +275,44 @@ class OnboardingActivity : AppIntro2() {
         }
       }
       OnboardingAction.LaunchFirstAutoWarmupBuild -> {
+        val canStartActivityNow =
+          lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) ||
+                  (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M &&
+                          android.provider.Settings.canDrawOverlays(this))
+
+        if (!canStartActivityNow) {
+          com.itsaky.androidide.appcoder.setup.SetupForegroundService.startOrUpdate(
+            this,
+            "SDK ready! Open AppCoder to automatically finish the 1-time build-cache warm-up."
+          )
+          return
+        }
+
         isLaunchingNextScreen = true
         settingsStore.autoWarmupTriggeredOnce = true
+        com.itsaky.androidide.appcoder.setup.SetupForegroundService.startOrUpdate(
+          this,
+          "Step 2/2: Pre-warming Gradle build cache in the background. You'll receive a notification as soon as AppCoder is ready."
+        )
         GradleCacheWarmupLauncher.launch(
           context = this,
           projectsBaseDir = projectsDir,
           scope = activityScope,
           onLaunched = { finish() },
           onError = { err ->
+            settingsStore.autoWarmupTriggeredOnce = false
+            com.itsaky.androidide.appcoder.setup.SetupForegroundService.stop(this)
             Toast.makeText(this, err, Toast.LENGTH_LONG).show()
             openAiHomeScreen()
           }
         )
+      }
+      OnboardingAction.OpenAiHomeScreen -> {
+        isLaunchingNextScreen = true
+        if (hasAutoLaunchedTerminal) {
+          com.itsaky.androidide.appcoder.setup.SetupForegroundService.completeWithNotification(this)
+        }
+        openAiHomeScreen()
       }
       OnboardingAction.OpenAiHomeScreen -> {
         isLaunchingNextScreen = true
@@ -292,13 +323,14 @@ class OnboardingActivity : AppIntro2() {
 
   private fun showIncompleteToolchainRetryDialog(missingComponents: List<String>) {
     if (incompleteSetupDialog?.isShowing == true) return
-    val missingList = missingComponents.joinToString("\n• ", prefix = "• ")
+    com.itsaky.androidide.appcoder.setup.SetupForegroundService.stop(this)
+    val message = OnboardingToolchainValidator.formatIncompleteSetupMessage(
+      missingComponents = missingComponents,
+      usableBytes = filesDir.usableSpace
+    )
     incompleteSetupDialog = MaterialAlertDialogBuilder(this)
       .setTitle("Setup Did Not Finish")
-      .setMessage(
-        "Some required Android build tools did not finish installing:\n\n$missingList\n\n" +
-                "Make sure you have at least 4–5 GB of free storage and a stable Wi-Fi connection, keep the terminal screen open, and tap Retry Setup."
-      )
+      .setMessage(message)
       .setCancelable(false)
       .setPositiveButton("Retry Setup") { dialog, _ ->
         dialog.dismiss()
@@ -316,6 +348,10 @@ class OnboardingActivity : AppIntro2() {
   private fun launchTerminalSetupNow() {
     hasAutoLaunchedTerminal = true
     isTerminalRunning = true
+    com.itsaky.androidide.appcoder.setup.SetupForegroundService.startOrUpdate(
+      this,
+      "Step 1/2: Installing JDK 17 & Android SDK 34 (~10 min total). You can leave AppCoder — we'll notify you when ready."
+    )
     val setupFragment = IdeSetupConfigurationFragment.newInstance(this)
     val intent = Intent(this, TerminalActivity::class.java).apply {
       putExtra(TerminalActivity.EXTRA_ONBOARDING_RUN_IDESETUP, true)
@@ -328,14 +364,18 @@ class OnboardingActivity : AppIntro2() {
   }
 
   private fun openAiHomeScreen() {
-    startActivity(FileEditorActivity.newIntent(this, Environment.PROJECTS_DIR.absolutePath))
+    val intent = FileEditorActivity.newIntent(this, Environment.PROJECTS_DIR.absolutePath).apply {
+      addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+    }
+    startActivity(intent)
     finish()
   }
 
   private inline fun reloadJdkDistInfo(crossinline distConsumer: (List<JdkDistribution>) -> Unit) {
     listJdkInstallationsJob?.cancel("Reloading JDK distributions")
+    isReloadingToolchain = true
 
-    listJdkInstallationsJob = activityScope.launchAsyncWithProgress(
+    val job = activityScope.launchAsyncWithProgress(
       Dispatchers.Default,
       configureFlashbar = { builder, _ ->
         builder.message(string.please_wait)
@@ -344,11 +384,23 @@ class OnboardingActivity : AppIntro2() {
       val distributionProvider = IJdkDistributionProvider.getInstance()
       distributionProvider.loadDistributions()
       withContext(Dispatchers.Main) {
+        isReloadingToolchain = false
         distConsumer(distributionProvider.installedDistributions)
       }
-    }.also {
-      it?.invokeOnCompletion {
+    }
+
+    if (job == null) {
+      isReloadingToolchain = false
+      return
+    }
+
+    listJdkInstallationsJob = job
+    job.invokeOnCompletion { cause ->
+      if (listJdkInstallationsJob === job) {
         listJdkInstallationsJob = null
+        if (cause != null) {
+          isReloadingToolchain = false
+        }
       }
     }
   }

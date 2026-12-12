@@ -118,40 +118,8 @@ class FileEditorActivity : AppCompatActivity() {
     private var autoProceedAfterVmWorkIsPending = false
 
     private lateinit var tvProjectAssetsSummary: TextView
-    private var pendingAssetPickCallback: ((List<android.net.Uri>) -> Unit)? = null
 
-    private val voiceInputLauncher = registerForActivityResult(
-        androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
-            val spoken = result.data
-                ?.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS)
-                ?.firstOrNull()
-                ?.trim()
-                .orEmpty()
-            if (spoken.isNotBlank()) {
-                val existing = projectController.getResolvedDescription()
-                val combined = if (existing.isBlank()) spoken else "$existing\n$spoken"
-                projectController.setDescriptionInActiveSlot(combined)
-            }
-        }
-    }
-
-    private val pickMultipleAssetsLauncher = registerForActivityResult(
-        androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments()
-    ) { uris ->
-        val cb = pendingAssetPickCallback
-        pendingAssetPickCallback = null
-        cb?.invoke(uris ?: emptyList())
-    }
-
-    private val pickSingleAssetLauncher = registerForActivityResult(
-        androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        val cb = pendingAssetPickCallback
-        pendingAssetPickCallback = null
-        cb?.invoke(if (uri != null) listOf(uri) else emptyList())
-    }
+    private lateinit var mediaAndImportDelegate: com.itsaky.androidide.dialogs.ai.FileEditorMediaAndImportDelegate
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -170,7 +138,16 @@ class FileEditorActivity : AppCompatActivity() {
 
         bindViewsAndControllers()
         projectController.restoreLastOpenedApp()
-        intentHandler.applyIncomingExtras(intent)
+        val isIncomingAutoRetryNow = intent.getBooleanExtra(EXTRA_IS_AUTO_RETRY_ATTEMPT, false)
+        val hasExplicitNonPasteError = !intent.getStringExtra(EXTRA_PREFILL_ERROR_TEXT).isNullOrBlank() &&
+                !intent.getBooleanExtra(EXTRA_FOCUS_PASTE_STEP, false)
+
+        if (savedInstanceState == null) {
+            intentHandler.applyIncomingExtras(intent)
+        }
+        if (!isIncomingAutoRetryNow && !hasExplicitNonPasteError) {
+            projectController.restoreExternalChatHandoffIfActive()
+        }
         suppressAutoSwitch = savedInstanceState != null
 
         projectController.setupListeners()
@@ -279,10 +256,9 @@ class FileEditorActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        // Consume one-shot external-chat return token since FileEditorActivity is now in front
-        settings.consumePendingExternalChatReturnApp()
 
-        val wasOnPaste = spotlight.currentStep == SpotlightStep.PASTE_OUTPUT
+        val restoredHandoff = projectController.restoreExternalChatHandoffIfActive()
+        val wasOnPaste = restoredHandoff || spotlight.currentStep == SpotlightStep.PASTE_OUTPUT
         val appKey = projectController.activeAppKey
         val activeVer = projectController.activeVersionKey
         val awaitingPaste = appKey.isNotBlank() && (
@@ -291,7 +267,6 @@ class FileEditorActivity : AppCompatActivity() {
                 )
 
         projectController.refreshExistingProjectsDropdown()
-
         updateCacheWarmupCardVisibility()
 
         if (appKey.isNotBlank()) {
@@ -324,10 +299,34 @@ class FileEditorActivity : AppCompatActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         intentHandler.applyIncomingExtras(intent)
+        if (intent.getBooleanExtra(EXTRA_FOCUS_PASTE_STEP, false)) {
+            projectController.restoreExternalChatHandoffIfActive()
+        }
         intentHandler.handleDevBridgeIntent(intent)
     }
 
     private fun bindViewsAndControllers() {
+        mediaAndImportDelegate = com.itsaky.androidide.dialogs.ai.FileEditorMediaAndImportDelegate(
+            activity = this,
+            onVoiceRecognized = { spoken ->
+                val existing = projectController.getResolvedDescription()
+                val combined = if (existing.isBlank()) spoken else "$existing\n$spoken"
+                projectController.setDescriptionInActiveSlot(combined)
+            },
+            onImportUriSelected = { uri, isFolderTree, onDone ->
+                viewModel.bundleAndDocsDelegate.importBundleFromUri(uri, isFolderTree, onDone)
+            },
+            onImportedProjectReady = { imported ->
+                projectController.selectExistingProject(imported.appName)
+                if (imported.appDescription.isNotBlank()) {
+                    projectController.setDescriptionInActiveSlot(imported.appDescription)
+                }
+                showInstructionBanner(
+                    "Imported '${imported.appName}'",
+                    "Loaded ${imported.importedFileCount} file(s) + APPCODER_DOCS.md. Tap 'Build & Run' or 'Modify' to customize!"
+                )
+            }
+        )
         cardInstructionBanner = findViewById(R.id.card_instruction_banner)
         tvInstructionBannerTitle = findViewById(R.id.tv_instruction_banner_title)
         tvInstructionBannerBody = findViewById(R.id.tv_instruction_banner_body)
@@ -503,9 +502,11 @@ class FileEditorActivity : AppCompatActivity() {
     }
 
     private fun updateCacheWarmupCardVisibility() {
-        val hasAnyExistingProjects = (viewModel.existingProjectNames.value?.isNotEmpty() == true)
-        if (hasAnyExistingProjects && !settings.gradleCacheWarmedUp) {
-            // Users who already built apps on this phone already have a populated disk cache
+        val gradleCacheDir = com.itsaky.androidide.dialogs.ai.GradleCacheWarmupLauncher
+            .resolveDefaultGradleCacheDir(com.itsaky.androidide.utils.Environment.ANDROID_HOME)
+        if (!settings.gradleCacheWarmedUp &&
+            com.itsaky.androidide.dialogs.ai.GradleCacheWarmupLauncher.hasPopulatedGradleCache(gradleCacheDir)
+        ) {
             settings.gradleCacheWarmedUp = true
         }
         val shouldShow = !settings.gradleCacheWarmedUp && !settings.gradleCacheWarmupDismissed
@@ -517,42 +518,12 @@ class FileEditorActivity : AppCompatActivity() {
             if (hasUpdate) "⚙ Settings •" else "⚙ Settings"
     }
 
-    private fun launchVoiceDictation() {
-        val intent = Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(
-                android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL,
-                android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
-            )
-            putExtra(android.speech.RecognizerIntent.EXTRA_PROMPT, "Describe your app or changes...")
-        }
-        try {
-            voiceInputLauncher.launch(intent)
-        } catch (_: android.content.ActivityNotFoundException) {
-            Toast.makeText(this, "No speech recognition service found on this device.", Toast.LENGTH_LONG).show()
-        }
-    }
+    private fun launchVoiceDictation() = mediaAndImportDelegate.launchVoiceDictation()
 
     private fun launchAssetPicker(
         request: com.itsaky.androidide.dialogs.ai.UserAssetRequest,
         onPicked: (List<android.net.Uri>) -> Unit
-    ) {
-        pendingAssetPickCallback = onPicked
-        val mimeTypes = when {
-            request.targetDir.contains("raw", ignoreCase = true) -> arrayOf("audio/*", "image/*", "*/*")
-            request.targetDir.contains("drawable", ignoreCase = true) -> arrayOf("image/*", "audio/*")
-            else -> arrayOf("image/*", "audio/*", "*/*")
-        }
-        try {
-            if (request.allowMultiple) {
-                pickMultipleAssetsLauncher.launch(mimeTypes)
-            } else {
-                pickSingleAssetLauncher.launch(mimeTypes)
-            }
-        } catch (_: Exception) {
-            pendingAssetPickCallback = null
-            Toast.makeText(this, "Could not open file/gallery picker.", Toast.LENGTH_LONG).show()
-        }
-    }
+    ) = mediaAndImportDelegate.launchAssetPicker(request, onPicked)
 
     private fun refreshProjectAssetsSummary() {
         val appName = projectController.activeAppKey
@@ -571,6 +542,18 @@ class FileEditorActivity : AppCompatActivity() {
     private fun hasIncompleteBatches(): Boolean = viewModel.browserBatchState.value != null
 
     private fun setupActivityListeners() {
+        findViewById<Button>(R.id.btn_import_project_bundle).setOnClickListener {
+            mediaAndImportDelegate.showImportChooserDialog()
+        }
+
+        findViewById<Button>(R.id.btn_share_project_bundle).setOnClickListener {
+            val appName = projectController.getResolvedAppName()
+            viewModel.bundleAndDocsDelegate.exportProjectAsTextBundle(
+                appName = appName,
+                selectedVersion = projectController.getEffectiveBaseVersionForWorkflow(),
+                fallbackDescription = projectController.getResolvedDescription()
+            )
+        }
         btnDismissInstructionBanner.setOnClickListener { hideInstructionBanner() }
         btnPhaseBack.setOnClickListener {
             if (spotlight.currentStep == SpotlightStep.PASTE_OUTPUT) {

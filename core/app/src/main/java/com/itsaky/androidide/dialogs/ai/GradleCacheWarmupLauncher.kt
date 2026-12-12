@@ -16,17 +16,30 @@ import java.io.File
 
 object GradleCacheWarmupLauncher {
 
+    private const val MIN_WARMED_CACHE_ARTIFACT_GROUPS = 20
+
+    fun resolveDefaultGradleCacheDir(androidHome: File?): File? {
+        val homeDir = androidHome?.parentFile ?: return null
+        return File(homeDir, ".gradle/caches/modules-2/files-2.1")
+    }
+
+    fun hasPopulatedGradleCache(gradleCacheDir: File?): Boolean {
+        if (gradleCacheDir == null || !gradleCacheDir.isDirectory) return false
+        val entries = gradleCacheDir.listFiles() ?: return false
+        return entries.size >= MIN_WARMED_CACHE_ARTIFACT_GROUPS
+    }
+
     fun shouldAutoStartWarmup(
         settings: AppCoderSettingsStore,
         projectsBaseDir: File?,
-        hasStoragePermission: Boolean
+        hasStoragePermission: Boolean,
+        gradleCacheDir: File? = null
     ): Boolean {
         if (!hasStoragePermission) return false
         if (settings.gradleCacheWarmedUp || settings.gradleCacheWarmupDismissed || settings.autoWarmupTriggeredOnce) {
             return false
         }
-        val existingProjects = ProjectCatalog.listProjects(projectsBaseDir)
-        if (existingProjects.isNotEmpty()) {
+        if (hasPopulatedGradleCache(gradleCacheDir)) {
             settings.gradleCacheWarmedUp = true
             return false
         }

@@ -1,20 +1,3 @@
-/*
- *  This file is part of AndroidIDE.
- *
- *  AndroidIDE is free software: you can redistribute it and/or modify
- *  it under the terms of the GNU General Public License as published by
- *  the Free Software Foundation, either version 3 of the License, or
- *  (at your option) any later version.
- *
- *  AndroidIDE is distributed in the hope that it will be useful,
- *  but WITHOUT ANY WARRANTY; without even the implied warranty of
- *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- *  GNU General Public License for more details.
- *
- *  You should have received a copy of the GNU General Public License
- *   along with AndroidIDE.  If not, see <https://www.gnu.org/licenses/>.
- */
-
 package com.itsaky.androidide.fragments.onboarding
 
 import android.Manifest
@@ -22,72 +5,128 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.provider.Settings
+import android.view.View
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.app.ActivityCompat
 import androidx.recyclerview.widget.RecyclerView
 import com.github.appintro.SlidePolicy
 import com.itsaky.androidide.R
+import com.itsaky.androidide.activities.OnboardingActivity
 import com.itsaky.androidide.adapters.onboarding.OnboardingPermissionsAdapter
 import com.itsaky.androidide.buildinfo.BuildInfo
+import com.itsaky.androidide.dialogs.ai.AppCoderSettingsStore
+import com.itsaky.androidide.dialogs.ai.StartupPermissionStep
 import com.itsaky.androidide.models.OnboardingPermissionItem
 import com.itsaky.androidide.utils.flashError
 import com.itsaky.androidide.utils.isAtLeastR
 
-/**
- * @author Akash Yadav
- */
 class PermissionsFragment : OnboardingMultiActionFragment(), SlidePolicy {
 
   var adapter: OnboardingPermissionsAdapter? = null
 
+  private var lastNotificationPromptLaunchMs: Long = 0L
+
   private val storagePermissionRequestLauncher = registerForActivityResult(
-    ActivityResultContracts.RequestMultiplePermissions()) {
+    ActivityResultContracts.RequestMultiplePermissions()
+  ) {
     onPermissionsUpdated()
   }
 
   private val settingsTogglePermissionRequestLauncher = registerForActivityResult(
-    ActivityResultContracts.StartActivityForResult()) {
+    ActivityResultContracts.StartActivityForResult()
+  ) {
+    onPermissionsUpdated()
+  }
+
+  private val notificationPermissionRequestLauncher = registerForActivityResult(
+    ActivityResultContracts.RequestPermission()
+  ) { isGranted ->
+    val elapsedMs = System.currentTimeMillis() - lastNotificationPromptLaunchMs
+    context?.let { ctx ->
+      AppCoderSettingsStore(ctx).markPermissionPrompted(StartupPermissionStep.NOTIFICATIONS.id)
+      // If Android silently suppressed the runtime dialog (previously denied), open Notification Settings directly
+      if (!isGranted && elapsedMs < SUPPRESSED_DIALOG_THRESHOLD_MS) {
+        openAppNotificationSettings()
+      }
+    }
     onPermissionsUpdated()
   }
 
   private val permissions by lazy {
-    getRequiredPermissions(requireContext())
+    getDisplayPermissions(requireContext())
   }
 
   companion object {
+    private const val BOTTOM_BAR_CLEARANCE_DP = 88
+    private const val LIST_BOTTOM_PADDING_DP = 24
+    private const val SUPPRESSED_DIALOG_THRESHOLD_MS = 350L
 
     @JvmStatic
     fun newInstance(context: Context): PermissionsFragment {
       return PermissionsFragment().apply {
         arguments = Bundle().apply {
-          putCharSequence(KEY_ONBOARDING_TITLE,
-            context.getString(R.string.onboarding_title_permissions))
-          putCharSequence(KEY_ONBOARDING_SUBTITLE,
-            context.getString(R.string.onboarding_subtitle_permissions))
+          putCharSequence(
+            KEY_ONBOARDING_TITLE,
+            context.getString(R.string.onboarding_title_permissions)
+          )
+          putCharSequence(
+            KEY_ONBOARDING_SUBTITLE,
+            "Grant the permissions below to begin. Initial setup & build-cache preparation takes ~10 minutes and continues in the background — if you enable notifications, we'll notify you as soon as AppCoder is ready."
+          )
         }
       }
     }
 
+    /** Required permissions that block setup until granted. */
     @JvmStatic
     fun getRequiredPermissions(context: Context): List<OnboardingPermissionItem> {
-      val permissions = mutableListOf<OnboardingPermissionItem>()
+      val list = mutableListOf<OnboardingPermissionItem>()
 
-      permissions.add(OnboardingPermissionItem(Manifest.permission_group.STORAGE,
-        R.string.permission_title_storage, R.string.permission_desc_storage,
-        isStoragePermissionGranted(context)))
+      list.add(
+        OnboardingPermissionItem(
+          Manifest.permission_group.STORAGE,
+          R.string.permission_title_storage,
+          R.string.permission_desc_storage,
+          isStoragePermissionGranted(context)
+        )
+      )
 
-      permissions.add(OnboardingPermissionItem(Manifest.permission.REQUEST_INSTALL_PACKAGES,
-        R.string.permission_title_install_packages, R.string.permission_desc_install_packages,
-        canRequestPackageInstalls(context)))
+      list.add(
+        OnboardingPermissionItem(
+          Manifest.permission.REQUEST_INSTALL_PACKAGES,
+          R.string.permission_title_install_packages,
+          R.string.permission_desc_install_packages,
+          canRequestPackageInstalls(context)
+        )
+      )
 
-      return permissions
+      return list
+    }
+
+    /** Full 3-item checklist shown on screen (2 required + 1 optional notifications item on Android 13+). */
+    @JvmStatic
+    fun getDisplayPermissions(context: Context): List<OnboardingPermissionItem> {
+      val list = getRequiredPermissions(context).toMutableList()
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        list.add(
+          OnboardingPermissionItem(
+            Manifest.permission.POST_NOTIFICATIONS,
+            R.string.permission_title_notifications,
+            R.string.permission_desc_notifications,
+            isNotificationPermissionGranted(context)
+          )
+        )
+      }
+      return list
     }
 
     @JvmStatic
-    fun areAllPermissionsGranted(context: Context) : Boolean = getRequiredPermissions(context).all { it.isGranted }
+    fun areAllPermissionsGranted(context: Context): Boolean =
+      getRequiredPermissions(context).all { it.isGranted }
 
     @JvmStatic
     fun isStoragePermissionGranted(context: Context): Boolean {
@@ -95,21 +134,30 @@ class PermissionsFragment : OnboardingMultiActionFragment(), SlidePolicy {
         return Environment.isExternalStorageManager()
       }
 
-      return checkSelfPermission(context,
-        Manifest.permission.READ_EXTERNAL_STORAGE) && checkSelfPermission(context,
-        Manifest.permission.WRITE_EXTERNAL_STORAGE)
+      return checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) &&
+              checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE)
     }
 
     @JvmStatic
     fun canRequestPackageInstalls(context: Context): Boolean {
-      return context.packageManager.canRequestPackageInstalls()
+      return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        context.packageManager.canRequestPackageInstalls()
+      } else true
+    }
+
+    @JvmStatic
+    fun isNotificationPermissionGranted(context: Context): Boolean {
+      return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS)
+      } else true
     }
 
     @JvmStatic
     fun isPermissionGranted(context: Context, permission: String): Boolean {
       return when (permission) {
         Manifest.permission_group.STORAGE -> isStoragePermissionGranted(context)
-        Manifest.permission.REQUEST_INSTALL_PACKAGES -> context.packageManager.canRequestPackageInstalls()
+        Manifest.permission.REQUEST_INSTALL_PACKAGES -> canRequestPackageInstalls(context)
+        Manifest.permission.POST_NOTIFICATIONS -> isNotificationPermissionGranted(context)
         else -> checkSelfPermission(context, permission)
       }
     }
@@ -120,26 +168,64 @@ class PermissionsFragment : OnboardingMultiActionFragment(), SlidePolicy {
     }
   }
 
+  override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+    super.onViewCreated(view, savedInstanceState)
+    val density = resources.displayMetrics.density
+    val bottomBarClearancePx = (BOTTOM_BAR_CLEARANCE_DP * density).toInt()
+
+    // Keep the checklist strictly above AppIntro's bottom bar so row #3 never overlaps the checkmark button
+    view.setPadding(
+      view.paddingLeft,
+      view.paddingTop,
+      view.paddingRight,
+      maxOf(view.paddingBottom, bottomBarClearancePx)
+    )
+
+    recyclerView?.apply {
+      clipToPadding = false
+      val listBottomPadPx = (LIST_BOTTOM_PADDING_DP * density).toInt()
+      if (paddingBottom < listBottomPadPx) {
+        setPadding(paddingLeft, paddingTop, paddingRight, listBottomPadPx)
+      }
+    }
+  }
+
   override fun createAdapter(): RecyclerView.Adapter<*> {
-    return OnboardingPermissionsAdapter(permissions,
-      this::requestPermission).also { this.adapter = it }
+    return OnboardingPermissionsAdapter(
+      permissions,
+      this::requestPermission
+    ).also { this.adapter = it }
   }
 
   override fun onResume() {
     super.onResume()
-    onPermissionsUpdated()
+    refreshPermissionsUi()
+  }
+
+  fun refreshPermissionsUi() {
+    val ctx = context ?: return
+    if (!isAdded) return
+    permissions.forEach { it.isGranted = isPermissionGranted(ctx, it.permission) }
+    recyclerView?.adapter = createAdapter()
   }
 
   private fun onPermissionsUpdated() {
-    permissions.forEach { it.isGranted = isPermissionGranted(requireContext(), it.permission) }
-    recyclerView?.adapter = createAdapter()
+    refreshPermissionsUi()
+    (activity as? OnboardingActivity)?.onPermissionsChecklistUpdated()
   }
 
   private fun requestPermission(permission: String) {
     when (permission) {
       Manifest.permission_group.STORAGE -> requestStoragePermission()
       Manifest.permission.REQUEST_INSTALL_PACKAGES -> requestSettingsTogglePermission(
-        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES)
+        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES
+      )
+      Manifest.permission.POST_NOTIFICATIONS -> {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+          lastNotificationPromptLaunchMs = System.currentTimeMillis()
+          notificationPermissionRequestLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+      }
     }
   }
 
@@ -149,18 +235,54 @@ class PermissionsFragment : OnboardingMultiActionFragment(), SlidePolicy {
       return
     }
 
-    storagePermissionRequestLauncher.launch(arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE,
-      Manifest.permission.WRITE_EXTERNAL_STORAGE))
+    storagePermissionRequestLauncher.launch(
+      arrayOf(
+        Manifest.permission.READ_EXTERNAL_STORAGE,
+        Manifest.permission.WRITE_EXTERNAL_STORAGE
+      )
+    )
   }
 
   private fun requestSettingsTogglePermission(action: String) {
-    val intent = Intent(action)
-    intent.setData(Uri.fromParts("package", BuildInfo.PACKAGE_NAME, null))
-    settingsTogglePermissionRequestLauncher.launch(intent)
+    val pkgName = context?.packageName ?: BuildInfo.PACKAGE_NAME
+    val pkgUri = Uri.fromParts("package", pkgName, null)
+    val primary = Intent(action).apply { data = pkgUri }
+    val launched = runCatching {
+      settingsTogglePermissionRequestLauncher.launch(primary)
+      true
+    }.getOrDefault(false)
+
+    if (!launched) {
+      val fallback = if (action == Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION && isAtLeastR()) {
+        Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+      } else {
+        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkgUri)
+      }
+      runCatching { settingsTogglePermissionRequestLauncher.launch(fallback) }
+    }
+  }
+
+  private fun openAppNotificationSettings() {
+    val pkgName = context?.packageName ?: BuildInfo.PACKAGE_NAME
+    val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+      putExtra(Settings.EXTRA_APP_PACKAGE, pkgName)
+    }
+    val launched = runCatching {
+      settingsTogglePermissionRequestLauncher.launch(intent)
+      true
+    }.getOrDefault(false)
+
+    if (!launched) {
+      val fallback = Intent(
+        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+        Uri.fromParts("package", pkgName, null)
+      )
+      runCatching { settingsTogglePermissionRequestLauncher.launch(fallback) }
+    }
   }
 
   override val isPolicyRespected: Boolean
-    get() = permissions.all { it.isGranted }
+    get() = context?.let { areAllPermissionsGranted(it) } ?: false
 
   override fun onUserIllegallyRequestedNextPage() {
     activity?.flashError(R.string.msg_grant_permissions)

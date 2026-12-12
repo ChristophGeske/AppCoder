@@ -152,6 +152,9 @@ class AppCoderSettingsStore internal constructor(
         private const val PREFIX_AWAITING_PASTE = "ac_awaiting_paste_"
         private const val KEY_PENDING_EXT_RETURN_APP = "ac_pending_ext_return_app"
         private const val KEY_PENDING_EXT_RETURN_TIME = "ac_pending_ext_return_time"
+
+        private const val KEY_PENDING_EXT_RETURN_VER = "ac_pending_ext_return_ver"
+        private const val KEY_PENDING_EXT_RETURN_DRAFT_BASE = "ac_pending_ext_return_draft_base"
         private const val PREFIX_BATCH = "ac_vbatch_"
         private const val PREFIX_HAS_TEMP_FAILED = "ac_has_temp_failed_"
         private const val PREFIX_LAST_VERSION = "ac_last_ver_"
@@ -170,6 +173,7 @@ class AppCoderSettingsStore internal constructor(
         private const val KEY_FREE_MODELS_ONLY = "appcoder_free_models_only"
         private const val KEY_AUTO_DOWNGRADE = "appcoder_auto_downgrade"
         private const val KEY_AUTO_FIX = "appcoder_auto_fix"
+        private const val KEY_AUTO_TEST_GENERATED_APPS = "appcoder_auto_test_generated_apps"
         private const val KEY_GRADLE_CACHE_WARMED_UP = "appcoder_gradle_cache_warmed_up"
         private const val KEY_GRADLE_CACHE_WARMUP_DISMISSED = "appcoder_gradle_cache_warmup_dismissed"
         private const val KEY_PROJECT_SORT_ORDER = "appcoder_project_sort_order"
@@ -340,17 +344,27 @@ class AppCoderSettingsStore internal constructor(
         prefs.edit().putBoolean("$PREFIX_AWAITING_PASTE${slotKey(appName, versionKey)}", awaiting).apply()
     }
 
-    /**
-     * Merkt sich, dass der Nutzer gerade einen Prompt an eine externe KI (Gemini/ChatGPT/Claude)
-     * kopiert hat, damit AppCoder beim Zurückwechseln garantiert auf der Paste-Seite landet.
-     */
-    fun markExternalChatHandoff(appName: String, versionKey: String) {
+    fun markExternalChatHandoff(
+        appName: String,
+        versionKey: String,
+        draftBaseVersionKey: String? = null
+    ) {
         val k = slotKey(appName, versionKey)
-        prefs.edit()
+        val editor = prefs.edit()
             .putBoolean("$PREFIX_AWAITING_PASTE$k", true)
             .putString(KEY_PENDING_EXT_RETURN_APP, appName.trim())
+            .putString(KEY_PENDING_EXT_RETURN_VER, versionKey.trim().ifBlank { VERSION_DRAFT })
             .putLong(KEY_PENDING_EXT_RETURN_TIME, System.currentTimeMillis())
-            .apply()
+
+        val resolvedBase = draftBaseVersionKey?.trim()?.takeIf { it.isNotBlank() }
+            ?: if (versionKey == VERSION_DRAFT) getDraftBaseVersion(appName) else null
+
+        if (resolvedBase != null) {
+            editor.putString(KEY_PENDING_EXT_RETURN_DRAFT_BASE, resolvedBase)
+        } else {
+            editor.remove(KEY_PENDING_EXT_RETURN_DRAFT_BASE)
+        }
+        editor.apply()
     }
 
     fun clearExternalChatHandoff(appName: String, versionKey: String) {
@@ -358,30 +372,59 @@ class AppCoderSettingsStore internal constructor(
         prefs.edit()
             .remove("$PREFIX_AWAITING_PASTE$k")
             .remove(KEY_PENDING_EXT_RETURN_APP)
+            .remove(KEY_PENDING_EXT_RETURN_VER)
+            .remove(KEY_PENDING_EXT_RETURN_DRAFT_BASE)
             .remove(KEY_PENDING_EXT_RETURN_TIME)
             .apply()
     }
 
-    fun hasPendingExternalChatReturn(maxAgeMs: Long = 20 * 60 * 1000L): Boolean {
+    fun getPendingExternalChatHandoff(
+        maxAgeMs: Long = com.itsaky.androidide.appcoder.handoff.ExternalChatHandoffConfig.DEFAULT_MAX_AGE_MS,
+        nowMs: Long = System.currentTimeMillis()
+    ): com.itsaky.androidide.appcoder.handoff.ExternalChatHandoffState? {
         val app = prefs.getString(KEY_PENDING_EXT_RETURN_APP, null)?.trim()
         val ts = prefs.getLong(KEY_PENDING_EXT_RETURN_TIME, 0L)
-        if (app.isNullOrBlank()) return false
-        return System.currentTimeMillis() - ts <= maxAgeMs
+        if (app.isNullOrBlank()) return null
+
+        if (com.itsaky.androidide.appcoder.handoff.ExternalChatHandoffPolicy.isExpired(ts, nowMs, maxAgeMs)) {
+            prefs.edit()
+                .remove(KEY_PENDING_EXT_RETURN_APP)
+                .remove(KEY_PENDING_EXT_RETURN_VER)
+                .remove(KEY_PENDING_EXT_RETURN_DRAFT_BASE)
+                .remove(KEY_PENDING_EXT_RETURN_TIME)
+                .apply()
+            return null
+        }
+
+        val ver = prefs.getString(KEY_PENDING_EXT_RETURN_VER, VERSION_DRAFT)
+            ?.trim()
+            ?.ifBlank { VERSION_DRAFT }
+            ?: VERSION_DRAFT
+        val draftBase = prefs.getString(KEY_PENDING_EXT_RETURN_DRAFT_BASE, null)?.trim()?.ifBlank { null }
+
+        return com.itsaky.androidide.appcoder.handoff.ExternalChatHandoffState(
+            appName = app,
+            versionKey = ver,
+            draftBaseVersionKey = draftBase,
+            timestampMs = ts
+        )
     }
 
-    /**
-     * Einmaliger Abruf für MainActivity: falls Android den Prozess im Hintergrund beendet hat
-     * und der Nutzer über das App-Icon zurückkehrt, wird direkt wieder zur Paste-Seite gesprungen.
-     */
-    fun consumePendingExternalChatReturnApp(maxAgeMs: Long = 20 * 60 * 1000L): String? {
-        val app = prefs.getString(KEY_PENDING_EXT_RETURN_APP, null)?.trim()
-        val ts = prefs.getLong(KEY_PENDING_EXT_RETURN_TIME, 0L)
+    fun hasPendingExternalChatReturn(
+        maxAgeMs: Long = com.itsaky.androidide.appcoder.handoff.ExternalChatHandoffConfig.DEFAULT_MAX_AGE_MS
+    ): Boolean = getPendingExternalChatHandoff(maxAgeMs) != null
+
+    fun consumePendingExternalChatReturnApp(
+        maxAgeMs: Long = com.itsaky.androidide.appcoder.handoff.ExternalChatHandoffConfig.DEFAULT_MAX_AGE_MS
+    ): String? {
+        val handoff = getPendingExternalChatHandoff(maxAgeMs)
         prefs.edit()
             .remove(KEY_PENDING_EXT_RETURN_APP)
+            .remove(KEY_PENDING_EXT_RETURN_VER)
+            .remove(KEY_PENDING_EXT_RETURN_DRAFT_BASE)
             .remove(KEY_PENDING_EXT_RETURN_TIME)
             .apply()
-        if (app.isNullOrBlank()) return null
-        return if (System.currentTimeMillis() - ts <= maxAgeMs) app else null
+        return handoff?.appName
     }
 
     fun getBatchState(appName: String, versionKey: String): PersistedBatchState? {
@@ -461,6 +504,7 @@ class AppCoderSettingsStore internal constructor(
         return state.description.isNotBlank() ||
                 state.pastedResponse.isNotBlank() ||
                 state.errorText.isNotBlank() ||
+                isAwaitingCodePaste(appName, VERSION_DRAFT) ||
                 getBatchState(appName, VERSION_DRAFT) != null
     }
 
@@ -571,6 +615,8 @@ class AppCoderSettingsStore internal constructor(
             .remove("$PREFIX_AWAITING_PASTE$draftKey")
             .remove("$PREFIX_AWAITING_PASTE$failedKey")
             .remove(KEY_PENDING_EXT_RETURN_APP)
+            .remove(KEY_PENDING_EXT_RETURN_VER)
+            .remove(KEY_PENDING_EXT_RETURN_DRAFT_BASE)
             .remove(KEY_PENDING_EXT_RETURN_TIME)
             .remove("$PREFIX_BATCH$failedKey")
             .apply()
@@ -619,6 +665,13 @@ class AppCoderSettingsStore internal constructor(
     var autoFixEnabled: Boolean
         get() = prefs.getBoolean(KEY_AUTO_FIX, false)
         set(value) = prefs.edit().putBoolean(KEY_AUTO_FIX, value).apply()
+
+    var autoTestGeneratedApps: Boolean
+        get() = prefs.getBoolean(
+            KEY_AUTO_TEST_GENERATED_APPS,
+            com.itsaky.androidide.appcoder.testing.AutoTestConfig.DEFAULT_AUTO_TEST_ENABLED
+        )
+        set(value) = prefs.edit().putBoolean(KEY_AUTO_TEST_GENERATED_APPS, value).apply()
 
     var batchSizePreset: BatchSizePreset
         get() = runCatching {

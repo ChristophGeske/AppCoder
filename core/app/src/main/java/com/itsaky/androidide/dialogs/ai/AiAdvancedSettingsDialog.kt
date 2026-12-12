@@ -327,6 +327,19 @@ object AiAdvancedSettingsDialog {
         }
         root.addView(cbAutoFix)
 
+        val cbAutoTest = CheckBox(context).apply {
+            text = "Auto-Test Generated Apps (Run Unit Tests Before Install)"
+            isChecked = settings.autoTestGeneratedApps
+        }
+        root.addView(cbAutoTest)
+
+        val tvAutoTestHint = TextView(context).apply {
+            text = "Runs on-device JUnit tests as a safety net (silent pass = 0 extra tokens). Turn off to save initial output tokens."
+            textSize = 11f
+            setPadding(dp(28), 0, dp(4), dp(6))
+        }
+        root.addView(tvAutoTestHint)
+
         val cbDevBuild = CheckBox(context).apply {
             text = "Enable Dev Bridge (Floating AI Fix & Crash Capture)"
             isChecked = settings.devBuildEnabled
@@ -423,6 +436,7 @@ object AiAdvancedSettingsDialog {
                 settings.freeModelsOnly = cbFreeModelsOnly.isChecked
                 settings.autoDowngradeEnabled = cbAutoDowngrade.isChecked
                 settings.autoFixEnabled = cbAutoFix.isChecked
+                settings.autoTestGeneratedApps = cbAutoTest.isChecked
                 settings.devBuildEnabled = cbDevBuild.isChecked
                 ProjectFileUtils.isDevBuildEnabled = cbDevBuild.isChecked
                 settings.batchSizePreset = batchPresets[

@@ -29,6 +29,8 @@
   <string name="button_build_generated_app">Build Generated App</string>
   <!-- ***** END OF ADDED STRINGS ***** -->
 
+  <string name="permission_title_notifications">Build &amp; Crash Notifications (Optional)</string>
+  <string name="permission_desc_notifications">Recommended (1-tap popup): notifies you when background builds finish or a generated app crashes.</string>
 
   <!-- String resources from your initial strings.xml for completeness, if relevant -->
   <string name="app_name" translatable="false">AndroidIDE</string>

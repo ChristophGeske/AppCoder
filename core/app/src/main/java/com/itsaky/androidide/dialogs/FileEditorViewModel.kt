@@ -138,6 +138,30 @@ class FileEditorViewModel(application: Application) : AndroidViewModel(applicati
             return _projectOperationsHandler!!
         }
 
+    val bundleAndDocsDelegate: com.itsaky.androidide.dialogs.ai.FileEditorBundleAndDocsDelegate by lazy {
+        com.itsaky.androidide.dialogs.ai.FileEditorBundleAndDocsDelegate(
+            appContext = getApplication<Application>().applicationContext,
+            scope = viewModelScope,
+            baseDirProvider = { projectsBaseDir ?: Environment.PROJECTS_DIR },
+            opsProvider = { projectOperationsHandler },
+            onLog = { appendToViewModelLog(it) },
+            onError = { msg, e -> handleViewModelError(msg, e) },
+            onProjectsChanged = { loadExistingProjectNames() }
+        )
+    }
+
+    private val buildLaunchDelegate: com.itsaky.androidide.dialogs.ai.FileEditorBuildLaunchDelegate by lazy {
+        com.itsaky.androidide.dialogs.ai.FileEditorBuildLaunchDelegate(
+            appContext = getApplication<Application>().applicationContext,
+            scope = viewModelScope,
+            baseDirProvider = { projectsBaseDir ?: Environment.PROJECTS_DIR },
+            opsProvider = { projectOperationsHandler },
+            onLog = { appendToViewModelLog(it) },
+            onError = { msg, e -> handleViewModelError(msg, e) },
+            onTriggerNormalBuild = { dir -> triggerBuildBridge(dir, runAfterBuild = true) }
+        )
+    }
+
     override var currentProjectDirBridge: File?
         get() = _currentProjectDirVM.value
         set(value) { _currentProjectDirVM.postValue(value) }
@@ -465,7 +489,8 @@ class FileEditorViewModel(application: Application) : AndroidViewModel(applicati
                 remainingFiles = state.remainingFiles,
                 packageName = packageName,
                 projectDir = projectDir.takeIf { it.exists() },
-                batchPreset = settingsStore.batchSizePreset
+                batchPreset = settingsStore.batchSizePreset,
+                autoTestEnabled = settingsStore.autoTestGeneratedApps
             )
             appendToViewModelLog(
                 "\n=== [USER PROMPT / CONTENT SENT] Model-Switch Full-Context Batch #$nextBatchNum ===\n" +
@@ -575,7 +600,8 @@ class FileEditorViewModel(application: Application) : AndroidViewModel(applicati
                 packageName = packageName,
                 existingProjectDir = existingDir,
                 errorContext = errorContext,
-                batchPreset = settingsStore.batchSizePreset
+                batchPreset = settingsStore.batchSizePreset,
+                autoTestEnabled = settingsStore.autoTestGeneratedApps
             )
 
             appendToViewModelLog(
@@ -1074,160 +1100,17 @@ class FileEditorViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    fun buildAndRunExistingProject(appName: String, selectedVersion: String?) {
-        val baseDir = projectsBaseDir ?: return
-        viewModelScope.launch(Dispatchers.IO) {
-            val isSpecificVersion = selectedVersion != null && selectedVersion.startsWith("_v")
-            if (isSpecificVersion) {
-                val versionProjectName = "${appName}${selectedVersion}"
-                projectOperationsHandler.overwriteProjectWithVersion(appName, versionProjectName, false)
-            }
-            val projectDir = File(baseDir, appName)
-            if (projectDir.exists() && projectDir.isDirectory) {
-                // Rebuilding an existing verified version without edits must NOT create a new _vN snapshot
-                File(projectDir, ".appcoder_needs_snapshot").delete()
-                if (isSpecificVersion) {
-                    runCatching { File(projectDir, ".version_source").writeText(selectedVersion!!) }
-                }
-                ProjectFileUtils.configureDevBridgeInProject(
-                    projectDir = projectDir,
-                    projectName = appName,
-                    enableDevBridge = ProjectFileUtils.isDevBuildEnabled,
-                    logAppender = { msg -> appendToLogBridge(msg) }
-                )
-                triggerBuildBridge(projectDir, runAfterBuild = true)
-            } else {
-                handleViewModelError("Project folder '${projectDir.name}' does not exist.", null)
-            }
-        }
-    }
+    fun buildAndRunExistingProject(appName: String, selectedVersion: String?) =
+        buildLaunchDelegate.buildAndRunExistingProject(appName, selectedVersion)
 
-    /**
-     * Builds a clean, friend-ready APK (Dev Bridge stripped) for a verified working version (_v1, _v2, ...)
-     * and triggers EditorHandlerActivity's export/share dialog once compiled.
-     */
-    fun buildShareableApkForVersion(appName: String, versionKey: String) {
-        val baseDir = projectsBaseDir ?: Environment.PROJECTS_DIR
-        viewModelScope.launch(Dispatchers.IO) {
-            if (versionKey.startsWith("_v")) {
-                val ok = projectOperationsHandler.overwriteProjectWithVersion(
-                    appName,
-                    "${appName}${versionKey}",
-                    false
-                )
-                if (!ok) return@launch
-            }
-            val projectDir = File(baseDir, appName)
-            if (!projectDir.exists() || !projectDir.isDirectory) {
-                handleViewModelError("Project folder '${projectDir.name}' does not exist.", null)
-                return@launch
-            }
+    fun buildShareableApkForVersion(appName: String, versionKey: String) =
+        buildLaunchDelegate.buildShareableApkForVersion(appName, versionKey)
 
-            // Strip Dev Bridge so the friend's APK has no floating AI Fix button or AppCoder hooks
-            ProjectFileUtils.configureDevBridgeInProject(
-                projectDir = projectDir,
-                projectName = appName,
-                enableDevBridge = false,
-                logAppender = { msg -> appendToLogBridge(msg) }
-            )
-            BrowserAiBridge.ensureAndroid14LogSenderPermissions(projectDir)
+    fun startGradleCacheWarmup() =
+        buildLaunchDelegate.startGradleCacheWarmup()
 
-            runOnMainThread {
-                try {
-                    com.itsaky.androidide.projects.IProjectManager.getInstance().openProject(projectDir)
-                    val appCtx = getApplication<Application>().applicationContext
-                    val intent = android.content.Intent(
-                        appCtx,
-                        com.itsaky.androidide.activities.editor.EditorActivityKt::class.java
-                    ).apply {
-                        putExtra(com.itsaky.androidide.activities.editor.EditorActivityKt.EXTRA_AUTO_BUILD_PROJECT, true)
-                        putExtra(com.itsaky.androidide.activities.editor.EditorHandlerActivity.EXTRA_EXPORT_SHAREABLE_APK, true)
-                        putExtra(com.itsaky.androidide.activities.editor.EditorHandlerActivity.EXTRA_EXPORT_VERSION_KEY, versionKey)
-                        putExtra(com.itsaky.androidide.activities.editor.EditorHandlerActivity.EXTRA_EXPORT_APP_NAME, appName)
-                        addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                    }
-                    appCtx.startActivity(intent)
-                    appendToViewModelLog("📤 Building clean shareable APK (no Dev Bridge) for '$appName' ($versionKey)...\n")
-                } catch (e: Exception) {
-                    handleViewModelError("Failed to start shareable APK build: ${e.message}", e)
-                }
-            }
-        }
-    }
-
-    /**
-     * Compiles a throwaway BasicActivity template inside a hidden `.appcoder_warmup` directory
-     * to populate ~/.gradle/caches on disk. Skips APK installation and deletes the throwaway
-     * directory automatically when done or cancelled.
-     */
-    fun startGradleCacheWarmup() {
-        val baseDir = projectsBaseDir ?: Environment.PROJECTS_DIR
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                val warmupRoot = File(baseDir, ".appcoder_warmup")
-                if (warmupRoot.exists()) warmupRoot.deleteRecursively()
-                warmupRoot.mkdirs()
-
-                val warmupProjectDir = projectOperationsHandler.createNewProjectFromTemplateSync(
-                    appName = "WarmupCacheApp",
-                    appDescription = "Temporary Gradle dependency cache warm-up project",
-                    targetBaseDir = warmupRoot,
-                    enableDevBridge = false
-                )
-
-                runOnMainThread {
-                    try {
-                        com.itsaky.androidide.projects.IProjectManager.getInstance().openProject(warmupProjectDir)
-                        val appCtx = getApplication<Application>().applicationContext
-                        val intent = android.content.Intent(
-                            appCtx,
-                            com.itsaky.androidide.activities.editor.EditorActivityKt::class.java
-                        ).apply {
-                            putExtra(com.itsaky.androidide.activities.editor.EditorActivityKt.EXTRA_AUTO_BUILD_PROJECT, true)
-                            putExtra(com.itsaky.androidide.activities.editor.EditorHandlerActivity.EXTRA_IS_CACHE_WARMUP_BUILD, true)
-                            addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                        }
-                        appCtx.startActivity(intent)
-                        appendToViewModelLog("⚡ Started Gradle disk-cache warm-up (throwaway template, install skipped).\n")
-                    } catch (e: Exception) {
-                        warmupRoot.deleteRecursively()
-                        handleViewModelError("Failed to launch cache warm-up build: ${e.message}", e)
-                    }
-                }
-            } catch (e: Exception) {
-                handleViewModelError("Failed to prepare cache warm-up template: ${e.message}", e)
-            }
-        }
-    }
-
-    /**
-     * Opens an existing project directly in the Build / IDE menu WITHOUT re-applying LLM code
-     * and WITHOUT triggering an automatic build, preserving any manual edits on disk.
-     */
-    fun openProjectInEditorOnly(appName: String) {
-        val baseDir = projectsBaseDir ?: Environment.PROJECTS_DIR
-        val projectDir = File(baseDir, appName.trim())
-        if (appName.isBlank() || !projectDir.exists() || !projectDir.isDirectory) {
-            handleViewModelError("Project folder '$appName' does not exist on disk yet.", null)
-            return
-        }
-        runOnMainThread {
-            try {
-                com.itsaky.androidide.projects.IProjectManager.getInstance().openProject(projectDir)
-                val appCtx = getApplication<Application>().applicationContext
-                val intent = android.content.Intent(
-                    appCtx,
-                    com.itsaky.androidide.activities.editor.EditorActivityKt::class.java
-                ).apply {
-                    putExtra(com.itsaky.androidide.activities.editor.EditorActivityKt.EXTRA_AUTO_BUILD_PROJECT, false)
-                    addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                }
-                appCtx.startActivity(intent)
-            } catch (e: Exception) {
-                handleViewModelError("Failed to open project in Build Menu: ${e.message}", e)
-            }
-        }
-    }
+    fun openProjectInEditorOnly(appName: String) =
+        buildLaunchDelegate.openProjectInEditorOnly(appName)
 
     fun logModelSwitch(provider: String, modelId: String) {
         appendToViewModelLog("\n🔄 Active config updated: [$provider] / [$modelId].\n")

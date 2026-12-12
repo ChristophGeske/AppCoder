@@ -59,6 +59,45 @@ class FileEditorBrowserFlowController(
 
     fun isViewingBatchHistory(): Boolean = viewingHistoryIndex != null
 
+    private fun prepareHandoffAndOpenExternalChat(
+        appName: String,
+        versionKey: String,
+        draftBaseVersionKey: String?,
+        provider: BrowserProvider,
+        promptText: String,
+        preferExistingThread: Boolean,
+        bannerTitle: String,
+        bannerBody: String
+    ) {
+        // 1. Persist exact return target (app + active version slot + modification base)
+        settings.markExternalChatHandoff(appName, versionKey, draftBaseVersionKey)
+
+        // 2. Copy synchronously so clipboard is guaranteed ready before switching apps
+        BrowserAiBridge.copyToClipboard(activity, "AppCoder Prompt", promptText)
+
+        // 3. Switch AppCoder to the Paste Output screen first so it stays waiting in the background
+        spotlightProvider().apply(SpotlightStep.PASTE_OUTPUT)
+        updatePasteErrorFixUi()
+        onShowBanner(bannerTitle, bannerBody)
+
+        // 4. Open external AI app/browser right after the Paste UI frame has committed
+        if (!provider.isCopyOnly && provider.url.isNotBlank()) {
+            activity.window.decorView.postDelayed(
+                {
+                    if (!activity.isFinishing && !activity.isDestroyed) {
+                        BrowserAiBridge.copyPromptAndOpenBrowser(
+                            context = activity,
+                            provider = provider,
+                            promptText = promptText,
+                            preferExistingThread = preferExistingThread
+                        )
+                    }
+                },
+                com.itsaky.androidide.appcoder.handoff.ExternalChatHandoffConfig.BROWSER_SWITCH_UI_COMMIT_DELAY_MS
+            )
+        }
+    }
+
     fun updatePasteErrorFixUi() {
         val proj = projectControllerProvider()
         val awaitingFix = settings.isAwaitingErrorFix(proj.activeAppKey, proj.activeVersionKey)
@@ -267,21 +306,24 @@ class FileEditorBrowserFlowController(
 
     fun triggerCopyNextBatch() {
         exitBatchHistoryViewerIfActive()
+        val proj = projectControllerProvider()
         val provider = settings.browserProvider
         viewModel.buildNextBatchPromptAsync { batchNum, nextPrompt ->
-            BrowserAiBridge.copyPromptAndOpenBrowser(
-                context = activity,
-                provider = provider,
-                promptText = nextPrompt,
-                preferExistingThread = true
-            )
-            spotlightProvider().apply(SpotlightStep.PASTE_OUTPUT)
             val msg = if (provider.isCopyOnly) {
                 "Batch #$batchNum copied! Paste into your AI chat, then paste the reply below."
             } else {
                 "Paste into your EXISTING ${provider.displayName} chat thread, then paste the reply below."
             }
-            onShowBanner("Batch #$batchNum Prompt Copied", msg)
+            prepareHandoffAndOpenExternalChat(
+                appName = proj.getResolvedAppName(),
+                versionKey = proj.activeVersionKey,
+                draftBaseVersionKey = proj.draftBaseVersionKey,
+                provider = provider,
+                promptText = nextPrompt,
+                preferExistingThread = true,
+                bannerTitle = "Batch #$batchNum Prompt Copied",
+                bannerBody = msg
+            )
         }
     }
 
@@ -325,25 +367,21 @@ class FileEditorBrowserFlowController(
             val provider = settings.browserProvider
             viewModel.buildBrowserPromptAsync(appName, proj.activeVersionKey, description, errorContext = null) { prompt ->
                 val launchAndJump = {
-                    // Status vor dem App-Wechsel dauerhaft speichern (inkl. Modifikations-Entwurf)
-                    settings.markExternalChatHandoff(appName, proj.activeVersionKey)
-                    spotlightProvider().apply(SpotlightStep.PASTE_OUTPUT)
-
-                    val resumed = BrowserAiBridge.copyPromptAndOpenBrowser(
-                        context = activity,
+                    val msg = if (provider.isCopyOnly) {
+                        "Prompt copied! Paste it into any AI chat you want, copy the ===APPCODER_START=== reply, and tap Paste below."
+                    } else {
+                        "Prompt copied! Paste into ${provider.displayName}, copy the ===APPCODER_START=== reply, and tap Paste below."
+                    }
+                    prepareHandoffAndOpenExternalChat(
+                        appName = appName,
+                        versionKey = proj.activeVersionKey,
+                        draftBaseVersionKey = proj.draftBaseVersionKey,
                         provider = provider,
                         promptText = prompt,
-                        preferExistingThread = proj.activeVersionKey == VERSION_TEMP_FAILED
+                        preferExistingThread = proj.activeVersionKey == VERSION_TEMP_FAILED,
+                        bannerTitle = "Prompt Copied",
+                        bannerBody = msg
                     )
-                    val msg = when {
-                        provider.isCopyOnly ->
-                            "Prompt copied! Paste it into any AI chat you want, copy the ===APPCODER_START=== reply, and tap Paste below."
-                        resumed ->
-                            "Prompt copied! Paste into your open ${provider.displayName} thread, copy the ===APPCODER_START=== reply, and tap Paste below."
-                        else ->
-                            "Prompt copied! Paste in ${provider.displayName}, copy the ===APPCODER_START=== reply, and tap Paste below."
-                    }
-                    onShowBanner("Prompt Copied", msg)
                 }
 
                 val btnLabel = if (provider.isCopyOnly) "Copy Prompt" else "Copy & Open ${provider.shortName}"
@@ -416,22 +454,21 @@ class FileEditorBrowserFlowController(
             settings.prepareForErrorFixPaste(appName, proj.activeVersionKey)
             proj.setPastedResponseInActiveSlot("")
 
-            // Jump to the cleared, red-marked Paste Fix page before switching to the AI app
-            spotlightProvider().apply(SpotlightStep.PASTE_OUTPUT)
-            updatePasteErrorFixUi()
-
-            BrowserAiBridge.copyPromptAndOpenBrowser(
-                context = activity,
-                provider = provider,
-                promptText = fixPrompt,
-                preferExistingThread = true
-            )
             val msg = if (provider.isCopyOnly) {
                 "Fix prompt copied! Paste it into your existing AI chat thread (do NOT start a new thread), then tap Paste below."
             } else {
                 "Paste into your EXISTING ${provider.displayName} chat thread (do NOT start a new thread), then copy the fixed code and tap Paste below."
             }
-            onShowBanner("Error-Fix Prompt Copied", msg)
+            prepareHandoffAndOpenExternalChat(
+                appName = appName,
+                versionKey = proj.activeVersionKey,
+                draftBaseVersionKey = proj.draftBaseVersionKey,
+                provider = provider,
+                promptText = fixPrompt,
+                preferExistingThread = true,
+                bannerTitle = "Error-Fix Prompt Copied",
+                bannerBody = msg
+            )
         } else {
             val provider = settings.selectedApiProvider
             val apiKey = settings.getApiKeyForProvider(provider).trim()
@@ -537,16 +574,15 @@ class FileEditorBrowserFlowController(
                 syncUiFromSettings()
 
                 viewModel.buildModelSwitchBatchPromptAsync(proj.getResolvedDescription()) { batchNum, fullPrompt ->
-                    BrowserAiBridge.copyPromptAndOpenBrowser(
-                        context = activity,
+                    prepareHandoffAndOpenExternalChat(
+                        appName = proj.getResolvedAppName(),
+                        versionKey = proj.activeVersionKey,
+                        draftBaseVersionKey = proj.draftBaseVersionKey,
                         provider = chosenProvider,
                         promptText = fullPrompt,
-                        preferExistingThread = false
-                    )
-                    spotlightProvider().apply(SpotlightStep.PASTE_OUTPUT)
-                    onShowBanner(
-                        "Full-Context Batch #$batchNum Copied",
-                        "Includes your full App Description + all files already written. Paste into a NEW ${chosenProvider.displayName} chat, then paste the reply below."
+                        preferExistingThread = false,
+                        bannerTitle = "Full-Context Batch #$batchNum Copied",
+                        bannerBody = "Includes your full App Description + all files already written. Paste into a NEW ${chosenProvider.displayName} chat, then paste the reply below."
                     )
                 }
             }
@@ -641,14 +677,16 @@ class FileEditorBrowserFlowController(
                     if (settings.browserProvider.isCopyOnly) "Copy Format-Fix Prompt"
                     else "Fix Format in ${settings.browserProvider.shortName}"
                 ) { _, _ ->
-                    BrowserAiBridge.copyPromptAndOpenBrowser(
-                        context = activity,
+                    prepareHandoffAndOpenExternalChat(
+                        appName = appName,
+                        versionKey = versionKey,
+                        draftBaseVersionKey = proj.draftBaseVersionKey,
                         provider = settings.browserProvider,
                         promptText = failure.repairPrompt,
-                        preferExistingThread = true
+                        preferExistingThread = true,
+                        bannerTitle = "Format-Fix Prompt Copied",
+                        bannerBody = "Paste into your existing chat and paste the fixed reply below."
                     )
-                    spotlightProvider().apply(SpotlightStep.PASTE_OUTPUT)
-                    onShowBanner("Format-Fix Prompt Copied", "Paste into your existing chat and paste the fixed reply below.")
                 }
                 .setNeutralButton("Clear Pasted Box") { _, _ ->
                     proj.setPastedResponseInActiveSlot("")
@@ -695,7 +733,11 @@ class FileEditorBrowserFlowController(
                             request = request
                         )
                         val provider = settings.browserProvider
-                        settings.markExternalChatHandoff(appName, versionKey)
+                        settings.markExternalChatHandoff(
+                            appName = appName,
+                            versionKey = versionKey,
+                            draftBaseVersionKey = projectControllerProvider().draftBaseVersionKey
+                        )
                         projectControllerProvider().setPastedResponseInActiveSlot("")
                         spotlightProvider().apply(SpotlightStep.PASTE_OUTPUT)
 
