@@ -63,8 +63,15 @@ class FileEditorActivity : AppCompatActivity() {
         const val EXTRA_ENABLE_AUTO_FIX = "com.itsaky.androidide.ENABLE_AUTO_FIX"
         const val EXTRA_INITIAL_APP_DESCRIPTION_FOR_AUTO_FIX = "com.itsaky.androidide.INITIAL_APP_DESCRIPTION_FOR_AUTO_FIX"
 
-        const val DEFAULT_TETRIS_DESCRIPTION =
-            "A complete, simple black and white Tetris game in Kotlin for Android using standard Canvas drawing and a basic game loop. No external engines."
+        const val APP_DESCRIPTION_PLACEHOLDER =
+            "Describe your app (screens, features, look & feel)...\n\n" +
+                    "• Media: Add images, sounds, music, or your own logo via \"🖼 Assets (Images, Sound, etc.)\" — or ask the AI to find free resources online (an editable vector logo is generated automatically).\n" +
+                    "• Works best: Android tools, 2D games, simple OpenGL 3D shapes, sensors & local storage.\n" +
+                    "• Avoid: Heavy 3D models/engines (Unity/Unreal), native C++/NDK libraries, or paid APIs without keys.\n" +
+                    "• Tip: Start simple, build & test, then add features via Modify."
+
+        // Kept empty so new apps never pre-fill Tetris text by default
+        const val DEFAULT_TETRIS_DESCRIPTION = ""
 
         fun newIntent(context: Context, projectsBaseDir: String): Intent {
             return Intent(context, FileEditorActivity::class.java).apply {
@@ -116,6 +123,8 @@ class FileEditorActivity : AppCompatActivity() {
     private var lastShownConclusion: String? = null
     private var thisInstanceIsOperatingInFullAuto = false
     private var autoProceedAfterVmWorkIsPending = false
+
+    private var isShowingWarmupRunningBanner = false
 
     private lateinit var tvProjectAssetsSummary: TextView
 
@@ -308,6 +317,7 @@ class FileEditorActivity : AppCompatActivity() {
     private fun bindViewsAndControllers() {
         mediaAndImportDelegate = com.itsaky.androidide.dialogs.ai.FileEditorMediaAndImportDelegate(
             activity = this,
+            settings = settings,
             onVoiceRecognized = { spoken ->
                 val existing = projectController.getResolvedDescription()
                 val combined = if (existing.isBlank()) spoken else "$existing\n$spoken"
@@ -315,6 +325,9 @@ class FileEditorActivity : AppCompatActivity() {
             },
             onImportUriSelected = { uri, isFolderTree, onDone ->
                 viewModel.bundleAndDocsDelegate.importBundleFromUri(uri, isFolderTree, onDone)
+            },
+            onGitHubRepoSelected = { repo, onDone ->
+                viewModel.bundleAndDocsDelegate.importFromGitHubRepo(repo, onDone)
             },
             onImportedProjectReady = { imported ->
                 projectController.selectExistingProject(imported.appName)
@@ -391,6 +404,14 @@ class FileEditorActivity : AppCompatActivity() {
             tvPasteStepTitle = findViewById(R.id.tv_paste_step_title),
             etErrorOutput = etErrorOutput,
             onPhaseChanged = { updatePrimaryActionState() }
+        )
+
+        val appDescriptionLayout: com.google.android.material.textfield.TextInputLayout =
+            findViewById(R.id.app_description_layout)
+        com.itsaky.androidide.dialogs.ai.ScrollablePlaceholderHelper.attach(
+            inputLayout = appDescriptionLayout,
+            editText = appDescriptionInput,
+            placeholderText = APP_DESCRIPTION_PLACEHOLDER
         )
 
         projectController = FileEditorProjectController(
@@ -491,6 +512,7 @@ class FileEditorActivity : AppCompatActivity() {
     }
 
     private fun showInstructionBanner(title: String, body: String) {
+        isShowingWarmupRunningBanner = false
         tvInstructionBannerTitle.text = title
         tvInstructionBannerBody.text = body
         cardInstructionBanner.visibility = View.VISIBLE
@@ -498,6 +520,7 @@ class FileEditorActivity : AppCompatActivity() {
     }
 
     private fun hideInstructionBanner() {
+        isShowingWarmupRunningBanner = false
         cardInstructionBanner.visibility = View.GONE
     }
 
@@ -508,9 +531,28 @@ class FileEditorActivity : AppCompatActivity() {
             com.itsaky.androidide.dialogs.ai.GradleCacheWarmupLauncher.hasPopulatedGradleCache(gradleCacheDir)
         ) {
             settings.gradleCacheWarmedUp = true
+            settings.gradleCacheWarmupCancelledByUser = false
+            com.itsaky.androidide.preferences.internal.GeneralPreferences.isFirstBuild = false
         }
-        val shouldShow = !settings.gradleCacheWarmedUp && !settings.gradleCacheWarmupDismissed
+
+        val shouldShow =
+            settings.gradleCacheWarmupCancelledByUser &&
+                    !settings.gradleCacheWarmedUp &&
+                    !settings.gradleCacheWarmupDismissed &&
+                    !com.itsaky.androidide.appcoder.setup.SetupForegroundService.isWarmupRunning
+
         cardCacheWarmup.visibility = if (shouldShow) View.VISIBLE else View.GONE
+
+        if (com.itsaky.androidide.appcoder.setup.SetupForegroundService.isWarmupRunning) {
+            showInstructionBanner(
+                "⚙️ Pre-Warming Build Cache (Step 2/2)",
+                "Gradle dependencies are still caching in the background (~4 min). You can draft your prompt now — a notification will pop up when ready."
+            )
+            isShowingWarmupRunningBanner = true
+        } else if (isShowingWarmupRunningBanner) {
+            hideInstructionBanner()
+            statusText.text = if (settings.gradleCacheWarmedUp) "✅ Build cache ready!" else "Ready"
+        }
     }
 
     private fun updateSettingsUpdateBadge(hasUpdate: Boolean) {
@@ -878,6 +920,10 @@ class FileEditorActivity : AppCompatActivity() {
     }
 
     private fun observeViewModel() {
+        com.itsaky.androidide.appcoder.setup.SetupForegroundService.isWarmupRunningLive.observe(this) {
+            updateCacheWarmupCardVisibility()
+        }
+
         viewModel.browserBatchState.observe(this) { batch ->
             browserFlowController.onBatchStateUpdated(batch)
         }

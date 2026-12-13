@@ -217,7 +217,7 @@ class FileEditorViewModel(application: Application) : AndroidViewModel(applicati
         runOnMainThread {
             try {
                 BrowserAiBridge.ensureAndroid14LogSenderPermissions(projectDir)
-
+                com.itsaky.androidide.appcoder.icons.AppIconPromptGuide.syncAdaptiveLauncherIcons(projectDir)
                 val staticCheck = com.itsaky.androidide.dialogs.ai.PreBuildStaticValidator.validate(projectDir)
                 if (!staticCheck.isValid) {
                     val report = staticCheck.formatErrorReport()
@@ -481,9 +481,11 @@ class FileEditorViewModel(application: Application) : AndroidViewModel(applicati
                 projectOperationsHandler.createPackageName(state.appName)
             }
             val nextBatchNum = state.nextBatchNumber
+            val deviceContext = com.itsaky.androidide.appcoder.device.DeviceTargetInfoProvider
+                .buildPromptContext(getApplication<Application>().applicationContext)
             val prompt = BrowserAiBridge.buildModelSwitchBatchPrompt(
                 appName = state.appName,
-                appDescription = appDescription,
+                appDescription = "$appDescription\n\n$deviceContext",
                 batchNumber = nextBatchNum,
                 appliedFilesSoFar = state.appliedFilesSoFar,
                 remainingFiles = state.remainingFiles,
@@ -594,9 +596,12 @@ class FileEditorViewModel(application: Application) : AndroidViewModel(applicati
                 projectOperationsHandler.createPackageName(appName)
             }
 
+            val deviceContext = com.itsaky.androidide.appcoder.device.DeviceTargetInfoProvider
+                .buildPromptContext(getApplication<Application>().applicationContext)
+            val enrichedDescription = "$appDescription\n\n$deviceContext"
             val prompt = BrowserAiBridge.buildBrowserPrompt(
                 appName = appName,
-                appDescription = appDescription,
+                appDescription = enrichedDescription,
                 packageName = packageName,
                 existingProjectDir = existingDir,
                 errorContext = errorContext,
@@ -871,11 +876,15 @@ class FileEditorViewModel(application: Application) : AndroidViewModel(applicati
     // =========================================================================
 
     private fun buildGenerationPrompt(appName: String, userDescription: String): String {
+        val deviceContext = com.itsaky.androidide.appcoder.device.DeviceTargetInfoProvider
+            .buildPromptContext(getApplication<Application>().applicationContext)
         return """
      **AI GOAL: Full Android App Implementation**
      You are an expert Android developer. Implement a complete, compiling Android application based on the user's request.
      **App Name:** "$appName"
      **App Description:** "$userDescription"
+     
+     $deviceContext
      **IMPORTANT:** Keep MainActivity.kt, activity_main.xml, and ViewBinding / view IDs (such as toolbar or fab) strictly in sync across your batches—never leave template placeholder code behind.
  """.trimIndent()
     }

@@ -176,7 +176,9 @@ class AppCoderSettingsStore internal constructor(
         private const val KEY_AUTO_TEST_GENERATED_APPS = "appcoder_auto_test_generated_apps"
         private const val KEY_GRADLE_CACHE_WARMED_UP = "appcoder_gradle_cache_warmed_up"
         private const val KEY_GRADLE_CACHE_WARMUP_DISMISSED = "appcoder_gradle_cache_warmup_dismissed"
+        private const val KEY_GRADLE_CACHE_WARMUP_CANCELLED_BY_USER = "appcoder_gradle_cache_warmup_cancelled_by_user"
         private const val KEY_PROJECT_SORT_ORDER = "appcoder_project_sort_order"
+        private const val KEY_HIDE_IMPORT_GUIDE_DIALOG = "appcoder_hide_import_guide_dialog"
 
         private const val KEY_PERMISSIONS_FLOW_DONE = "appcoder_permissions_flow_done"
         private const val PREFIX_PERM_PROMPTED = "ac_perm_prompted_"
@@ -693,6 +695,9 @@ class AppCoderSettingsStore internal constructor(
         get() = prefs.getBoolean(KEY_GRADLE_CACHE_WARMUP_DISMISSED, false)
         set(value) = prefs.edit().putBoolean(KEY_GRADLE_CACHE_WARMUP_DISMISSED, value).apply()
 
+    var gradleCacheWarmupCancelledByUser: Boolean
+        get() = prefs.getBoolean(KEY_GRADLE_CACHE_WARMUP_CANCELLED_BY_USER, false)
+        set(value) = prefs.edit().putBoolean(KEY_GRADLE_CACHE_WARMUP_CANCELLED_BY_USER, value).apply()
     var projectSortOrder: ProjectSortOrder
         get() = runCatching {
             ProjectSortOrder.valueOf(
@@ -701,6 +706,9 @@ class AppCoderSettingsStore internal constructor(
         }.getOrDefault(ProjectSortOrder.LAST_MODIFIED)
         set(value) = prefs.edit().putString(KEY_PROJECT_SORT_ORDER, value.name).apply()
 
+    var hideImportGuideDialog: Boolean
+        get() = prefs.getBoolean(KEY_HIDE_IMPORT_GUIDE_DIALOG, false)
+        set(value) = prefs.edit().putBoolean(KEY_HIDE_IMPORT_GUIDE_DIALOG, value).apply()
 
     var permissionsFlowCompleted: Boolean
         get() = prefs.getBoolean(KEY_PERMISSIONS_FLOW_DONE, false)

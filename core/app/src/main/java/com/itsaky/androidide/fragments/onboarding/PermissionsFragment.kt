@@ -61,7 +61,7 @@ class PermissionsFragment : OnboardingMultiActionFragment(), SlidePolicy {
   }
 
   companion object {
-    private const val BOTTOM_BAR_CLEARANCE_DP = 88
+    private const val BOTTOM_BAR_CLEARANCE_DP = 136
     private const val LIST_BOTTOM_PADDING_DP = 24
     private const val SUPPRESSED_DIALOG_THRESHOLD_MS = 350L
 
@@ -171,19 +171,29 @@ class PermissionsFragment : OnboardingMultiActionFragment(), SlidePolicy {
   override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
     super.onViewCreated(view, savedInstanceState)
     val density = resources.displayMetrics.density
-    val bottomBarClearancePx = (BOTTOM_BAR_CLEARANCE_DP * density).toInt()
+    val baseClearancePx = (BOTTOM_BAR_CLEARANCE_DP * density).toInt()
+    val listBottomPadPx = (LIST_BOTTOM_PADDING_DP * density).toInt()
 
-    // Keep the checklist strictly above AppIntro's bottom bar so row #3 never overlaps the checkmark button
+    // Push the checklist well above AppIntro2's bottom bar + system navigation bar
+    androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(view) { v, insets ->
+      val navBarBottom = insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.systemBars()).bottom
+      v.setPadding(
+        v.paddingLeft,
+        v.paddingTop,
+        v.paddingRight,
+        maxOf(v.paddingBottom, baseClearancePx + navBarBottom)
+      )
+      insets
+    }
     view.setPadding(
       view.paddingLeft,
       view.paddingTop,
       view.paddingRight,
-      maxOf(view.paddingBottom, bottomBarClearancePx)
+      maxOf(view.paddingBottom, baseClearancePx)
     )
 
     recyclerView?.apply {
       clipToPadding = false
-      val listBottomPadPx = (LIST_BOTTOM_PADDING_DP * density).toInt()
       if (paddingBottom < listBottomPadPx) {
         setPadding(paddingLeft, paddingTop, paddingRight, listBottomPadPx)
       }
@@ -282,9 +292,9 @@ class PermissionsFragment : OnboardingMultiActionFragment(), SlidePolicy {
   }
 
   override val isPolicyRespected: Boolean
-    get() = context?.let { areAllPermissionsGranted(it) } ?: false
+    get() = true
 
   override fun onUserIllegallyRequestedNextPage() {
-    activity?.flashError(R.string.msg_grant_permissions)
+    // No-op: warning is shown only when the user explicitly taps the Done checkmark.
   }
 }

@@ -86,4 +86,129 @@ class ProjectBundleAndDocsTest {
         assertEquals("FriendAppFolderCopy", importedFromFolder.appName)
         assertTrue(File(importedFromFolder.projectDir, MultiTreeArchitectureBuilder.DOCS_FILE_NAME).isFile)
     }
+
+    @Test
+    fun githubImporter_parsesSearchJsonAndExtractsZipArchive() {
+        val sampleJson = """
+            {
+              "items": [
+                {
+                  "full_name": "octocat/Hello-Android",
+                  "name": "Hello-Android",
+                  "owner": { "login": "octocat" },
+                  "description": "Sample Kotlin Android app",
+                  "stargazers_count": 420,
+                  "language": "Kotlin",
+                  "default_branch": "main",
+                  "html_url": "https://github.com/octocat/Hello-Android"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val repos = GitHubProjectImporter.parseSearchResponseJson(sampleJson)
+        org.junit.Assert.assertEquals(1, repos.size)
+        org.junit.Assert.assertEquals("octocat/Hello-Android", repos[0].fullName)
+        org.junit.Assert.assertEquals(420, repos[0].stars)
+
+        // Build an in-memory GitHub-style zipball with top-level wrapper folder
+        val baos = java.io.ByteArrayOutputStream()
+        java.util.zip.ZipOutputStream(baos).use { zos ->
+            zos.putNextEntry(java.util.zip.ZipEntry("octocat-Hello-Android-abc1234/app/src/main/java/Main.kt"))
+            zos.write("class Main".toByteArray())
+            zos.closeEntry()
+        }
+
+        val projectsDir = tempFolder.newFolder("gh_projects")
+        val imported = GitHubProjectImporter.extractGitHubZipStream(
+            zipStream = java.util.zip.ZipInputStream(java.io.ByteArrayInputStream(baos.toByteArray())),
+            repo = repos[0],
+            projectsBaseDir = projectsDir
+        )
+        org.junit.Assert.assertEquals("Hello-Android", imported.appName)
+        org.junit.Assert.assertEquals(1, imported.importedFileCount)
+        org.junit.Assert.assertTrue(File(imported.projectDir, "app/src/main/java/Main.kt").isFile)
+    }
+
+    @Test
+    fun deviceTargetInfoProvider_formatsDeviceAndSdkGuidance() {
+        val profile = com.itsaky.androidide.appcoder.device.DeviceTargetProfile(
+            deviceModel = "Samsung SM-S918B",
+            androidRelease = "14",
+            sdkInt = 34,
+            primaryAbi = "arm64-v8a",
+            totalRamGb = 8.0,
+            screenResolution = "1080x2400px",
+            densityDpi = 420
+        )
+        val promptBlock = com.itsaky.androidide.appcoder.device.DeviceTargetInfoProvider.formatPromptContext(profile)
+        org.junit.Assert.assertTrue(promptBlock.contains("Samsung SM-S918B"))
+        org.junit.Assert.assertTrue(promptBlock.contains("Android 14 (API 34)"))
+        org.junit.Assert.assertTrue(promptBlock.contains("minSdk"))
+    }
+
+    @Test
+    fun appIconSync_removesLegacyV24OverrideAndWiresAdaptiveWrappers() {
+        val projectDir = tempFolder.newFolder("LogoApp")
+        val legacyV24 = File(projectDir, "app/src/main/res/drawable-v24/ic_launcher_foreground.xml").apply {
+            parentFile?.mkdirs()
+            writeText("<vector/>")
+        }
+        File(projectDir, "app/src/main/res/drawable/ic_launcher_foreground.xml").apply {
+            parentFile?.mkdirs()
+            writeText(
+                """
+                <vector xmlns:android="http://schemas.android.com/apk/res/android"
+                    android:width="108dp" android:height="108dp"
+                    android:viewportWidth="108" android:viewportHeight="108">
+                    <path android:fillColor="#FF5722" android:pathData="M24,24h60v60h-60z"/>
+                </vector>
+                """.trimIndent()
+            )
+        }
+        File(projectDir, "app/src/main/res/drawable/ic_launcher_background.xml").apply {
+            parentFile?.mkdirs()
+            writeText(
+                """
+                <vector xmlns:android="http://schemas.android.com/apk/res/android"
+                    android:width="108dp" android:height="108dp"
+                    android:viewportWidth="108" android:viewportHeight="108">
+                    <path android:fillColor="#1A1A2E" android:pathData="M0,0h108v108h-108z"/>
+                </vector>
+                """.trimIndent()
+            )
+        }
+
+        com.itsaky.androidide.appcoder.icons.AppIconPromptGuide.syncAdaptiveLauncherIcons(projectDir)
+
+        org.junit.Assert.assertFalse(legacyV24.exists())
+        val adaptive = File(projectDir, "app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml")
+        org.junit.Assert.assertTrue(adaptive.isFile)
+        org.junit.Assert.assertTrue(adaptive.readText().contains("@drawable/ic_launcher_background"))
+        org.junit.Assert.assertTrue(
+            com.itsaky.androidide.dialogs.ai.PreBuildStaticValidator.validate(projectDir).isValid
+        )
+    }
+
+    @Test
+    fun preBuildValidator_rejectsWebSvgTagsInsideVectorDrawable() {
+        val projectDir = tempFolder.newFolder("BadVectorApp")
+        File(projectDir, "app/src/main/res/drawable/ic_launcher_foreground.xml").apply {
+            parentFile?.mkdirs()
+            writeText(
+                """
+                <vector xmlns:android="http://schemas.android.com/apk/res/android"
+                    android:width="108dp" android:height="108dp"
+                    android:viewportWidth="108" android:viewportHeight="108">
+                    <circle cx="54" cy="54" r="30"/>
+                </vector>
+                """.trimIndent()
+            )
+        }
+
+        val result = com.itsaky.androidide.dialogs.ai.PreBuildStaticValidator.validate(projectDir)
+        org.junit.Assert.assertFalse(result.isValid)
+        org.junit.Assert.assertTrue(result.formatErrorReport().contains("<circle>"))
+    }
+
 }

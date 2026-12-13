@@ -62,6 +62,21 @@ class TerminalActivity : TermuxActivity() {
       findViewById<View>(R.id.new_session_button)?.isEnabled = value
     }
 
+  private var hasNotifiedIdesetupFinished = false
+
+  override fun finish() {
+    if (!hasNotifiedIdesetupFinished &&
+      intent?.getBooleanExtra(EXTRA_ONBOARDING_RUN_IDESETUP, false) == true
+    ) {
+      hasNotifiedIdesetupFinished = true
+      val broadcast = Intent("com.itsaky.androidide.action.SETUP_BG_IDESETUP_DONE").apply {
+        setPackage(packageName)
+      }
+      applicationContext.sendBroadcast(broadcast)
+    }
+    super.finish()
+  }
+
   override fun onCreate(savedInstanceState: Bundle?) {
     val controller = WindowCompat.getInsetsController(
       window, window.decorView)

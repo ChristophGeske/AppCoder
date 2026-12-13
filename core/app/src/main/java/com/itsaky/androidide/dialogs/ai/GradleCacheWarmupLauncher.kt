@@ -46,6 +46,39 @@ object GradleCacheWarmupLauncher {
         return true
     }
 
+    fun prepareWarmupProjectSync(context: Context, projectsBaseDir: File): File {
+        val appCtx = context.applicationContext
+        val warmupRoot = File(projectsBaseDir, ".appcoder_warmup")
+        if (warmupRoot.exists()) warmupRoot.deleteRecursively()
+        warmupRoot.mkdirs()
+
+        val bridge = object : ViewModelFileEditorBridge {
+            override var currentProjectDirBridge: File? = null
+            override val isModifyingExistingProjectBridge: Boolean = false
+            override fun updateStateBridge(newState: AiWorkflowState) {}
+            override fun appendToLogBridge(text: String) {}
+            override fun displayAiConclusionBridge(conclusion: String?) {}
+            override fun handleErrorBridge(message: String, e: Exception?) {}
+            override fun runOnUiThreadBridge(block: () -> Unit) {}
+            override fun getContextBridge(): Context = appCtx
+            override fun onTemplateProjectCreatedBridge(projectDir: File, appName: String, appDescription: String) {}
+        }
+
+        val ops = ProjectOperationsHandler(
+            projectsBaseDir = projectsBaseDir,
+            directLogAppender = {},
+            directErrorHandler = { _, _ -> },
+            bridge = bridge
+        )
+
+        return ops.createNewProjectFromTemplateSync(
+            appName = "WarmupCacheApp",
+            appDescription = "Temporary Gradle dependency cache warm-up project",
+            targetBaseDir = warmupRoot,
+            enableDevBridge = false
+        )
+    }
+
     fun launch(
         context: Context,
         projectsBaseDir: File,

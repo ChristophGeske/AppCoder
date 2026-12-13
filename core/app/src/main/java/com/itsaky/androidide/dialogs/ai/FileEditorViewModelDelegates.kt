@@ -97,6 +97,33 @@ class FileEditorBundleAndDocsDelegate(
             }
         }
     }
+
+    fun importFromGitHubRepo(
+        repo: com.itsaky.androidide.appcoder.bundle.GitHubRepoInfo,
+        onImported: (ImportedBundleResult) -> Unit
+    ) {
+        val baseDir = baseDirProvider()
+        scope.launch(Dispatchers.IO) {
+            try {
+                onLog("🐙 Downloading '${repo.fullName}' (${repo.defaultBranch}) from GitHub...\n")
+                val result = com.itsaky.androidide.appcoder.bundle.GitHubProjectImporter
+                    .downloadAndImportRepository(repo, baseDir)
+                File(result.projectDir, ".appcoder_needs_snapshot").writeText("github")
+                MultiTreeArchitectureBuilder.writeDocsFile(
+                    result.projectDir,
+                    result.appName,
+                    result.appDescription
+                )
+                onProjectsChanged()
+                onLog("✅ Imported GitHub repo '${repo.fullName}' as '${result.appName}' (${result.importedFileCount} file(s)).\n")
+                withContext(Dispatchers.Main) {
+                    onImported(result)
+                }
+            } catch (e: Exception) {
+                onError("GitHub import failed: ${e.message}", e)
+            }
+        }
+    }
 }
 
 /**

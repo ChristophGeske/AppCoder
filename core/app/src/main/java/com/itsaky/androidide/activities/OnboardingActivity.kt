@@ -187,7 +187,7 @@ class OnboardingActivity : AppIntro2() {
 
     val snapshot = StartupPermissionPlanner.captureSnapshot(this)
     if (!snapshot.hasAllRequiredPermissions()) {
-      Toast.makeText(this, R.string.msg_grant_permissions, Toast.LENGTH_SHORT).show()
+      com.itsaky.androidide.utils.flashError(R.string.msg_grant_permissions)
       return
     }
 
@@ -275,47 +275,36 @@ class OnboardingActivity : AppIntro2() {
         }
       }
       OnboardingAction.LaunchFirstAutoWarmupBuild -> {
-        val canStartActivityNow =
-          lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) ||
-                  (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M &&
-                          android.provider.Settings.canDrawOverlays(this))
-
-        if (!canStartActivityNow) {
-          com.itsaky.androidide.appcoder.setup.SetupForegroundService.startOrUpdate(
-            this,
-            "SDK ready! Open AppCoder to automatically finish the 1-time build-cache warm-up."
-          )
-          return
-        }
-
         isLaunchingNextScreen = true
         settingsStore.autoWarmupTriggeredOnce = true
-        com.itsaky.androidide.appcoder.setup.SetupForegroundService.startOrUpdate(
-          this,
-          "Step 2/2: Pre-warming Gradle build cache in the background. You'll receive a notification as soon as AppCoder is ready."
-        )
-        GradleCacheWarmupLauncher.launch(
+        com.itsaky.androidide.appcoder.setup.SetupForegroundService.startHeadlessGradleWarmup(
           context = this,
-          projectsBaseDir = projectsDir,
-          scope = activityScope,
-          onLaunched = { finish() },
-          onError = { err ->
-            settingsStore.autoWarmupTriggeredOnce = false
-            com.itsaky.androidide.appcoder.setup.SetupForegroundService.stop(this)
-            Toast.makeText(this, err, Toast.LENGTH_LONG).show()
-            openAiHomeScreen()
-          }
+          projectsBaseDirPath = projectsDir.absolutePath
         )
+
+        // If the user happens to have AppCoder open in the foreground, take them straight to AI Home
+        // while the cache warm-up finishes silently in the notification bar.
+        // If AppCoder is in the background, finish cleanly — SetupForegroundService will post
+        // "✅ AppCoder Setup Complete" as soon as the cache build finishes.
+        if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) {
+          Toast.makeText(
+            this,
+            "SDK ready! Warming up Gradle cache in the background — you'll be notified when done.",
+            Toast.LENGTH_LONG
+          ).show()
+          openAiHomeScreen()
+        } else {
+          finish()
+        }
       }
       OnboardingAction.OpenAiHomeScreen -> {
         isLaunchingNextScreen = true
-        if (hasAutoLaunchedTerminal) {
+        if (hasAutoLaunchedTerminal &&
+          !com.itsaky.androidide.appcoder.setup.SetupForegroundService.isWarmupRunning &&
+          settingsStore.gradleCacheWarmedUp
+        ) {
           com.itsaky.androidide.appcoder.setup.SetupForegroundService.completeWithNotification(this)
         }
-        openAiHomeScreen()
-      }
-      OnboardingAction.OpenAiHomeScreen -> {
-        isLaunchingNextScreen = true
         openAiHomeScreen()
       }
     }

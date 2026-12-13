@@ -202,6 +202,7 @@ object BrowserAiBridge {
         put("properties", JSONObject().apply {
             put("filesToWrite", JSONObject().apply {
                 put("type", "array")
+                put("description", "Source, layout, config, and editable Android <vector> logo XML files (e.g., app/src/main/res/drawable/ic_launcher_foreground.xml).")
                 put("items", JSONObject().apply {
                     put("type", "object")
                     put("properties", JSONObject().apply {
@@ -377,6 +378,15 @@ object BrowserAiBridge {
             appendLine("- IMPORTANT: NEVER set compileSdk above 34 (only SDK 34 is installed on-device).")
             appendLine("- IMPORTANT: NEVER edit, duplicate, or delete AppCoderDevBridge.kt.")
             appendLine()
+
+            if (!isErrorFix) {
+                appendLine(
+                    com.itsaky.androidide.appcoder.icons.AppIconPromptGuide.renderForPrompt(
+                        existingProjectAssets = toolContext.existingProjectAssets,
+                        isModifyingExistingProject = isExisting
+                    )
+                )
+            }
 
             if (isErrorFix) {
                 appendLine("BUILD / RUNTIME ERROR TO FIX:")

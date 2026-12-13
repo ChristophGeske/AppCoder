@@ -503,10 +503,9 @@
 
                                 <com.google.android.material.textfield.TextInputLayout
                                     android:id="@+id/app_description_layout"
-                                    style="@style/Widget.MaterialComponents.TextInputLayout.OutlinedBox"
                                     android:layout_width="match_parent"
                                     android:layout_height="wrap_content"
-                                    android:hint="Describe the app or changes"
+                                    android:hint="Describe your app"
                                     app:expandedHintEnabled="false">
 
                                     <com.google.android.material.textfield.TextInputEditText
@@ -514,13 +513,11 @@
                                         android:layout_width="match_parent"
                                         android:layout_height="wrap_content"
                                         android:gravity="top|start"
-                                        android:hint="Example: A clean Tetris game with swipe controls and high score tracking."
                                         android:inputType="textMultiLine|textCapSentences"
-                                        android:maxLines="12"
-                                        android:minLines="6"
-                                        android:overScrollMode="always"
-                                        android:scrollbars="vertical"
-                                        android:textColor="@color/appcoder_on_surface" />
+                                        android:minLines="5"
+                                        android:maxLines="6"
+                                        android:overScrollMode="ifContentScrolls"
+                                        android:scrollbars="vertical" />
                                 </com.google.android.material.textfield.TextInputLayout>
 
                                 <TextView
@@ -554,20 +551,24 @@
                                     <com.google.android.material.button.MaterialButton
                                         android:id="@+id/btn_add_assets"
                                         style="@style/Widget.AppCoder.Button.Secondary"
-                                        android:layout_width="wrap_content"
+                                        android:layout_width="0dp"
                                         android:layout_height="wrap_content"
                                         android:layout_marginStart="6dp"
+                                        android:layout_weight="1"
                                         android:minWidth="0dp"
                                         android:minHeight="40dp"
                                         android:paddingStart="10dp"
                                         android:paddingEnd="10dp"
-                                        android:text="🖼 Assets"
+                                        android:text="🖼 Assets (Images, Sound, etc.)"
                                         android:textSize="12sp" />
+                                </LinearLayout>
 
-                                    <View
-                                        android:layout_width="0dp"
-                                        android:layout_height="1dp"
-                                        android:layout_weight="1" />
+                                <LinearLayout
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="4dp"
+                                    android:gravity="end|center_vertical"
+                                    android:orientation="horizontal">
 
                                     <com.google.android.material.button.MaterialButton
                                         android:id="@+id/copy_description_button"

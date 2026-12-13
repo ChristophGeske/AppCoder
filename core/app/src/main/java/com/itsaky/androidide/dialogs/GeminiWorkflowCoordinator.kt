@@ -294,11 +294,17 @@ class GeminiWorkflowCoordinator(
 
         fun buildBatch1Prompt(): String {
             val filesBlock = makeFilesContentBlock(currentFilesMap)
+            val iconGuide = com.itsaky.androidide.appcoder.icons.AppIconPromptGuide.renderForPrompt(
+                existingProjectAssets = com.itsaky.androidide.dialogs.ai.AssetManagerHelper.listProjectAssets(bridge.currentProjectDirBridge),
+                isModifyingExistingProject = true
+            )
             return """
             You are updating the Android app "$appName".
             Goal: "$appDescription"
 
             ${batchRulesText(activeBatchPreset)}
+
+            $iconGuide
 
             Here are the files you can currently see (full content):
             $filesBlock
@@ -539,9 +545,16 @@ class GeminiWorkflowCoordinator(
         val existingFiles = ProjectFileUtils.scanProjectFiles(projectDir)
         val existingListText = if (existingFiles.isNotEmpty()) existingFiles.joinToString("\n") { "- $it" } else "(no existing files)"
 
+        val iconGuide = com.itsaky.androidide.appcoder.icons.AppIconPromptGuide.renderForPrompt(
+            existingProjectAssets = com.itsaky.androidide.dialogs.ai.AssetManagerHelper.listProjectAssets(projectDir),
+            isModifyingExistingProject = false
+        )
+
         val prompt = """
       You are creating/updating an Android application named "$appName".
       Goal: "$appDescription"
+
+      $iconGuide
 
       Current file list:
       $existingListText

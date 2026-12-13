@@ -133,24 +133,100 @@ object PreBuildStaticValidator {
         }
     }
 
+    private val INVALID_WEB_SVG_TAGS = setOf(
+        "svg", "circle", "rect", "ellipse", "polygon", "polyline", "line", "defs", "lineargradient", "radialgradient"
+    )
+
     private fun checkResourceXmlFiles(projectDir: File, issues: MutableList<ValidationIssue>) {
         val resDir = File(projectDir, "app/src/main/res")
         if (!resDir.isDirectory) return
 
         val builder = newSafeDocumentBuilderFactory().newDocumentBuilder()
         val targetDirs = resDir.listFiles { f ->
-            f.isDirectory && (f.name.startsWith("layout") || f.name.startsWith("values"))
+            f.isDirectory && (
+                    f.name.startsWith("layout") ||
+                            f.name.startsWith("values") ||
+                            f.name.startsWith("drawable") ||
+                            f.name.startsWith("mipmap")
+                    )
         } ?: return
 
         for (dir in targetDirs) {
             val xmlFiles = dir.listFiles { f -> f.isFile && f.extension.equals("xml", ignoreCase = true) } ?: continue
             for (xml in xmlFiles) {
-                try {
+                val relPath = xml.relativeTo(projectDir).path.replace(File.separatorChar, '/')
+                val doc = try {
                     builder.parse(xml)
                 } catch (e: Exception) {
-                    val relPath = xml.relativeTo(projectDir).path.replace(File.separatorChar, '/')
                     issues.add(ValidationIssue(relPath, "Malformed XML: ${e.message ?: "parse error"}"))
+                    continue
                 }
+                if (dir.name.startsWith("drawable") || dir.name.startsWith("mipmap")) {
+                    checkVectorAndAdaptiveIconXml(doc, relPath, issues)
+                }
+            }
+        }
+    }
+
+    private fun checkVectorAndAdaptiveIconXml(
+        doc: org.w3c.dom.Document,
+        relPath: String,
+        issues: MutableList<ValidationIssue>
+    ) {
+        val root = doc.documentElement ?: return
+        val rootTag = root.tagName.lowercase()
+
+        if (rootTag == "svg") {
+            issues.add(
+                ValidationIssue(
+                    relPath,
+                    "Found web <svg> tag instead of Android <vector>. Convert this icon to an Android <vector xmlns:android=\"http://schemas.android.com/apk/res/android\" android:width=\"108dp\" android:height=\"108dp\" android:viewportWidth=\"108\" android:viewportHeight=\"108\"> using <path android:pathData=\"...\"/>."
+                )
+            )
+            return
+        }
+
+        if (rootTag == "vector") {
+            val requiredAttrs = listOf("width", "height", "viewportWidth", "viewportHeight")
+            for (attr in requiredAttrs) {
+                val present = root.hasAttributeNS(ANDROID_NS, attr) || root.hasAttribute("android:$attr")
+                if (!present) {
+                    issues.add(
+                        ValidationIssue(
+                            relPath,
+                            "Android <vector> is missing required attribute android:$attr."
+                        )
+                    )
+                }
+            }
+
+            val allNodes = doc.getElementsByTagName("*")
+            val foundInvalidTags = linkedSetOf<String>()
+            for (i in 0 until allNodes.length) {
+                val el = allNodes.item(i) as? Element ?: continue
+                val tag = el.tagName.lowercase()
+                if (tag in INVALID_WEB_SVG_TAGS) {
+                    foundInvalidTags.add("<${el.tagName}>")
+                }
+            }
+            if (foundInvalidTags.isNotEmpty()) {
+                issues.add(
+                    ValidationIssue(
+                        relPath,
+                        "Unsupported web SVG tag(s) inside Android <vector>: ${foundInvalidTags.joinToString(", ")}. Replace them with <path android:pathData=\"...\" android:fillColor=\"#RRGGBB\"/>."
+                    )
+                )
+            }
+        } else if (rootTag == "adaptive-icon") {
+            val hasBg = doc.getElementsByTagName("background").length > 0
+            val hasFg = doc.getElementsByTagName("foreground").length > 0
+            if (!hasBg || !hasFg) {
+                issues.add(
+                    ValidationIssue(
+                        relPath,
+                        "<adaptive-icon> must declare both <background> and <foreground> elements."
+                    )
+                )
             }
         }
     }
