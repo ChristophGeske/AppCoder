@@ -8,8 +8,9 @@
 
 This video shows the background initial setup and building a first app from scratch. First-time setup runs automatically in the background (~10–15 minutes while you use other apps), and subsequent app builds typically take ~1–3 minutes.
 
-<!-- TODO: Replace YOUR_NEW_VIDEO_ID with your new YouTube video ID -->
-[![AppCoder - Setup & First App Build (Video Coming Soon)](https://img.youtube.com/vi/YOUR_NEW_VIDEO_ID/maxresdefault.jpg)](https://www.youtube.com/watch?v=YOUR_NEW_VIDEO_ID)
+<a href="https://www.youtube.com/watch?v=i4MKsKz9MOY">
+  <img src="https://img.youtube.com/vi/i4MKsKz9MOY/hqdefault.jpg" alt="AppCoder - Setup & First App Build" width="480">
+</a>
 
 1. **⬇️ Download the APK:**
    - Go to the **[latest release page](https://github.com/ChristophGeske/AppCoder/releases)**.
