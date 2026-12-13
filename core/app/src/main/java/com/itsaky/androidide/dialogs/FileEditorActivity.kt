@@ -769,6 +769,19 @@ class FileEditorActivity : AppCompatActivity() {
         btnDescribeToPaste.visibility = if (isBrowser) View.VISIBLE else View.GONE
         btnErrorToPaste.visibility = if (isBrowser) View.VISIBLE else View.GONE
         btnHubOpenError.visibility = if (hasError) View.VISIBLE else View.GONE
+        if (hasError) {
+            val isTestErr = settings.isVersionErrorFromTests(projectController.activeAppKey, verKey)
+            val verLabel = when {
+                verKey.startsWith("_v") -> " ($verKey)"
+                verKey == VERSION_TEMP_FAILED -> " (Failed Build)"
+                else -> ""
+            }
+            btnHubOpenError.text = if (isTestErr) {
+                "🧪 View / Fix Test Failure$verLabel"
+            } else {
+                "🛠 View / Fix Last Error$verLabel"
+            }
+        }
         btnHubOpenBuildMenu.visibility = if (!isLoading && projectController.doesActiveProjectExistOnDisk()) View.VISIBLE else View.GONE
         browserFlowController.updatePasteErrorFixUi()
 
@@ -807,7 +820,8 @@ class FileEditorActivity : AppCompatActivity() {
                         primaryActionButton.setOnClickListener { spotlight.apply(SpotlightStep.PASTE_OUTPUT) }
                     }
                     verKey == VERSION_TEMP_FAILED && hasError -> {
-                        primaryActionButton.text = "🛠 Open Error & Fix →"
+                        val isTestErr = settings.isVersionErrorFromTests(projectController.activeAppKey, verKey)
+                        primaryActionButton.text = if (isTestErr) "🧪 Open Test Failure & Fix →" else "🛠 Open Error & Fix →"
                         primaryActionButton.setOnClickListener { spotlight.apply(SpotlightStep.FIX_ERROR) }
                     }
                     verKey.startsWith("_v") -> {

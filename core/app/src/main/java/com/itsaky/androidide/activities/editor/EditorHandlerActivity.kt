@@ -476,7 +476,34 @@ open class EditorHandlerActivity : ProjectHandlerActivity(), IEditorHandler {
         activity = this,
         projectDir = currentProjectFile,
         capturedLog = capturedLog,
-        onInstallAnyway = { installCompiledApkNow() },
+        onInstallAnyway = { testFailureReport ->
+          val settings = AppCoderSettingsStore(this)
+          val appName = currentProjectName ?: settings.lastAppName
+          val savedVersionKey = ProjectVersionSnapshotter.snapshotVerifiedBuildIfNeeded(this)
+
+          if (!testFailureReport.isNullOrBlank() && appName.isNotBlank()) {
+            val targetVer = savedVersionKey
+              ?: settings.getLastSelectedVersion(appName)?.takeIf { it.startsWith("_v") }
+              ?: AppCoderSettingsStore.VERSION_TEMP_FAILED
+
+            if (targetVer.startsWith("_v") && settings.hasTempFailedVersion(appName)) {
+              settings.clearTempFailedVersion(appName)
+            }
+            settings.saveVersionError(
+              appName = appName,
+              versionKey = targetVer,
+              errorText = testFailureReport,
+              isTestFailure = true
+            )
+            settings.setLastSelectedVersion(appName, targetVer)
+            Toast.makeText(
+              this,
+              "Installing APK — test report saved under $targetVer (find it anytime in AI Menu).",
+              Toast.LENGTH_LONG
+            ).show()
+          }
+          installCompiledApkNow()
+        },
         onOpenAiMenu = { projName, baseDir, errText, focusPaste, awaitingFix ->
           val intent = FileEditorActivity.newIntent(this, baseDir).apply {
             putExtra(FileEditorActivity.EXTRA_PREFILL_APP_NAME, projName)
@@ -599,6 +626,14 @@ open class EditorHandlerActivity : ProjectHandlerActivity(), IEditorHandler {
   fun handleAutoTestBuildSuccess() {
     isRunningPostAssemblyAutoTests = false
     val activeVersionKey = ProjectVersionSnapshotter.snapshotVerifiedBuildIfNeeded(this)
+    val appName = runCatching { ProjectManagerImpl.getInstance().projectDir.name.substringBeforeLast("_v") }.getOrNull()
+    if (!appName.isNullOrBlank()) {
+      val settings = AppCoderSettingsStore(this)
+      val targetVer = activeVersionKey ?: settings.getLastSelectedVersion(appName)
+      if (!targetVer.isNullOrBlank()) {
+        settings.clearVersionError(appName, targetVer)
+      }
+    }
     showPostBuildShareOffer(activeVersionKey)
 
     shouldAutoBuildOnInit = false

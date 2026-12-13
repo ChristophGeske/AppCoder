@@ -337,9 +337,11 @@ class OnboardingActivity : AppIntro2() {
   private fun launchTerminalSetupNow() {
     hasAutoLaunchedTerminal = true
     isTerminalRunning = true
+    runCatching { java.io.File(filesDir, ".idesetup_done").delete() }
     com.itsaky.androidide.appcoder.setup.SetupForegroundService.startOrUpdate(
       this,
-      "Step 1/2: Installing JDK 17 & Android SDK 34 (~10 min total). You can leave AppCoder — we'll notify you when ready."
+      "Step 1/2: Installing JDK 17 & Android SDK 34 (~10 min total). You can leave AppCoder — we'll notify you when ready.",
+      watchIdesetupCompletion = true
     )
     val setupFragment = IdeSetupConfigurationFragment.newInstance(this)
     val intent = Intent(this, TerminalActivity::class.java).apply {

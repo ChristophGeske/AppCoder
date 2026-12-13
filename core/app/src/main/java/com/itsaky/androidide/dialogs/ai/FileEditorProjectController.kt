@@ -238,7 +238,11 @@ class FileEditorProjectController(
                 }
                 return@textWatcher
             }
-            settings.setVersionError(activeAppKey, activeVersionKey, text)
+            if (text.isBlank()) {
+                settings.clearVersionError(activeAppKey, activeVersionKey)
+            } else {
+                settings.setVersionError(activeAppKey, activeVersionKey, text)
+            }
             onRefreshActionState()
         })
     }
@@ -522,6 +526,12 @@ class FileEditorProjectController(
                 updateModificationBannerAndHints()
                 onRefreshActionState()
             } else if (chosenKey == activeVersionKey) {
+                val latestErr = settings.getVersionState(activeAppKey, chosenKey).errorText
+                if (etErrorOutput.text?.toString().orEmpty() != latestErr) {
+                    setProgrammaticSync(true)
+                    etErrorOutput.setText(latestErr)
+                    setProgrammaticSync(false)
+                }
                 updateModificationBannerAndHints()
                 onRefreshActionState()
             } else {

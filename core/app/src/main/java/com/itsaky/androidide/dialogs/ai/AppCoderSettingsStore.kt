@@ -147,6 +147,8 @@ class AppCoderSettingsStore internal constructor(
         private const val PREFIX_DESC = "ac_vdesc_"
         private const val PREFIX_PASTE = "ac_vpaste_"
         private const val PREFIX_ERROR = "ac_verr_"
+
+        private const val PREFIX_IS_TEST_FAILURE = "ac_is_test_fail_"
         private const val PREFIX_PREV_PASTE = "ac_prev_paste_"
         private const val PREFIX_AWAITING_FIX = "ac_awaiting_fix_"
         private const val PREFIX_AWAITING_PASTE = "ac_awaiting_paste_"
@@ -255,6 +257,7 @@ class AppCoderSettingsStore internal constructor(
                 key.startsWith("${PREFIX_DESC}${oldSlug}__") -> key.replaceFirst("${PREFIX_DESC}${oldSlug}__", "${PREFIX_DESC}${newSlug}__")
                 key.startsWith("${PREFIX_PASTE}${oldSlug}__") -> key.replaceFirst("${PREFIX_PASTE}${oldSlug}__", "${PREFIX_PASTE}${newSlug}__")
                 key.startsWith("${PREFIX_ERROR}${oldSlug}__") -> key.replaceFirst("${PREFIX_ERROR}${oldSlug}__", "${PREFIX_ERROR}${newSlug}__")
+                key.startsWith("${PREFIX_IS_TEST_FAILURE}${oldSlug}__") -> key.replaceFirst("${PREFIX_IS_TEST_FAILURE}${oldSlug}__", "${PREFIX_IS_TEST_FAILURE}${newSlug}__")
                 key.startsWith("${PREFIX_PREV_PASTE}${oldSlug}__") -> key.replaceFirst("${PREFIX_PREV_PASTE}${oldSlug}__", "${PREFIX_PREV_PASTE}${newSlug}__")
                 key.startsWith("${PREFIX_AWAITING_FIX}${oldSlug}__") -> key.replaceFirst("${PREFIX_AWAITING_FIX}${oldSlug}__", "${PREFIX_AWAITING_FIX}${newSlug}__")
                 key.startsWith("${PREFIX_AWAITING_PASTE}${oldSlug}__") -> key.replaceFirst("${PREFIX_AWAITING_PASTE}${oldSlug}__", "${PREFIX_AWAITING_PASTE}${newSlug}__")
@@ -309,6 +312,34 @@ class AppCoderSettingsStore internal constructor(
     fun setVersionError(appName: String, versionKey: String, text: String) {
         val k = slotKey(appName, versionKey)
         prefs.edit().putString("$PREFIX_ERROR$k", text).apply()
+    }
+
+    fun isVersionErrorFromTests(appName: String, versionKey: String): Boolean {
+        if (appName.isBlank()) return false
+        return prefs.getBoolean("$PREFIX_IS_TEST_FAILURE${slotKey(appName, versionKey)}", false)
+    }
+
+    fun saveVersionError(
+        appName: String,
+        versionKey: String,
+        errorText: String,
+        isTestFailure: Boolean
+    ) {
+        if (appName.isBlank()) return
+        val k = slotKey(appName, versionKey)
+        prefs.edit()
+            .putString("$PREFIX_ERROR$k", errorText)
+            .putBoolean("$PREFIX_IS_TEST_FAILURE$k", isTestFailure && errorText.isNotBlank())
+            .apply()
+    }
+
+    fun clearVersionError(appName: String, versionKey: String) {
+        if (appName.isBlank()) return
+        val k = slotKey(appName, versionKey)
+        prefs.edit()
+            .putString("$PREFIX_ERROR$k", "")
+            .remove("$PREFIX_IS_TEST_FAILURE$k")
+            .apply()
     }
 
     fun getPreviousPastedResponse(appName: String, versionKey: String): String =
@@ -493,6 +524,7 @@ class AppCoderSettingsStore internal constructor(
             .remove("$PREFIX_DESC$k")
             .remove("$PREFIX_PASTE$k")
             .remove("$PREFIX_ERROR$k")
+            .remove("$PREFIX_IS_TEST_FAILURE$k")
             .remove("$PREFIX_PREV_PASTE$k")
             .remove("$PREFIX_AWAITING_FIX$k")
             .remove("$PREFIX_AWAITING_PASTE$k")
@@ -541,7 +573,7 @@ class AppCoderSettingsStore internal constructor(
         editor.apply()
     }
 
-    fun markTempFailedVersion(appName: String, errorText: String) {
+    fun markTempFailedVersion(appName: String, errorText: String, isTestFailure: Boolean = false) {
         if (appName.isBlank()) return
         val slug = appSlug(appName)
         val draft = getVersionState(appName, VERSION_DRAFT)
@@ -557,11 +589,13 @@ class AppCoderSettingsStore internal constructor(
             .putString("$PREFIX_DESC$failedKey", finalDesc)
             .putString("$PREFIX_PASTE$failedKey", finalPaste)
             .putString("$PREFIX_ERROR$failedKey", errorText)
+            .putBoolean("$PREFIX_IS_TEST_FAILURE$failedKey", isTestFailure)
             .putBoolean("$PREFIX_HAS_TEMP_FAILED$slug", true)
             .putString("$PREFIX_LAST_VERSION$slug", VERSION_TEMP_FAILED)
             .remove("$PREFIX_DESC$draftKey")
             .remove("$PREFIX_PASTE$draftKey")
             .remove("$PREFIX_ERROR$draftKey")
+            .remove("$PREFIX_IS_TEST_FAILURE$draftKey")
             .remove("$PREFIX_PREV_PASTE$draftKey")
             .remove("$PREFIX_AWAITING_FIX$draftKey")
             .remove("$PREFIX_BATCH$draftKey")
@@ -621,6 +655,9 @@ class AppCoderSettingsStore internal constructor(
             .remove(KEY_PENDING_EXT_RETURN_DRAFT_BASE)
             .remove(KEY_PENDING_EXT_RETURN_TIME)
             .remove("$PREFIX_BATCH$failedKey")
+            .remove("$PREFIX_IS_TEST_FAILURE$targetKey")
+            .remove("$PREFIX_IS_TEST_FAILURE$draftKey")
+            .remove("$PREFIX_IS_TEST_FAILURE$failedKey")
             .apply()
     }
 

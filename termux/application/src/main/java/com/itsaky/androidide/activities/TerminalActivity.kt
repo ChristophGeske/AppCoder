@@ -188,13 +188,23 @@ class TerminalActivity : TermuxActivity() {
       flashError(R.string.msg_cannot_create_terminal_session) // Or a more specific error
       return
     }
-    // --- Optional: Ensure script is executable (though sh only needs read) ---
-    // scriptFile.setExecutable(true) // May require permissions
 
+    val sentinelFile = File(filesDir, ".idesetup_done")
+    runCatching { sentinelFile.delete() }
 
-    // --- Prepare arguments for the SHELL ---
-    // The first argument to the shell is the script itself, followed by the original args.
-    val shellArgs = arrayOf(script.absolutePath) + args
+    val wrapperCmd =
+      "script=\"\$1\"; sentinel=\"\$2\"; shift 2; " +
+              "/system/bin/sh \"\$script\" \"\$@\"; rc=\$?; " +
+              "echo \"\$rc\" > \"\$sentinel\"; " +
+              "exit \$rc"
+
+    val shellArgs = arrayOf(
+      "-c",
+      wrapperCmd,
+      "idesetup_wrapper",
+      script.absolutePath,
+      sentinelFile.absolutePath
+    ) + args
 
     log.info("Starting IDE setup session via system shell: $systemShellPath") // Updated log
     log.debug("  Script: ${script.absolutePath}")

@@ -38,7 +38,7 @@ object AutoTestFlowCoordinator {
         activity: Activity,
         projectDir: File?,
         capturedLog: String,
-        onInstallAnyway: () -> Unit,
+        onInstallAnyway: (testFailureReport: String?) -> Unit,
         onOpenAiMenu: (projectName: String, projectsBaseDir: String, errorText: String, focusPaste: Boolean, awaitingFix: Boolean) -> Unit,
         onAutoRetryApiFix: (projectName: String, projectsBaseDir: String, combinedPrompt: String) -> Unit,
         onUpdateAutoFixIndicator: () -> Unit
@@ -77,11 +77,11 @@ object AutoTestFlowCoordinator {
             .ifBlank { capturedLog.ifBlank { "Automated unit tests failed." } }
 
         settings.lastAppName = appName
-        settings.markTempFailedVersion(appName, llmErrorReport)
+        settings.markTempFailedVersion(appName, llmErrorReport, isTestFailure = true)
 
         when (decision) {
             AutoTestDecision.ProceedToInstall -> {
-                onInstallAnyway()
+                onInstallAnyway(null)
             }
 
             is AutoTestDecision.AutoSendApiFix -> {
@@ -174,7 +174,7 @@ object AutoTestFlowCoordinator {
         llmErrorReport: String,
         appName: String,
         projectsBaseDir: String?,
-        onInstallAnyway: () -> Unit,
+        onInstallAnyway: (String?) -> Unit,
         onOpenAiMenu: (String, String, String, Boolean, Boolean) -> Unit,
         onUpdateAutoFixIndicator: () -> Unit
     ) {
@@ -195,7 +195,7 @@ object AutoTestFlowCoordinator {
                 }
                 .setNeutralButton("Install Anyway") { dialog, _ ->
                     dialog.dismiss()
-                    onInstallAnyway()
+                    onInstallAnyway(llmErrorReport)
                 }
                 .setNegativeButton(android.R.string.cancel) { dialog, _ ->
                     dialog.dismiss()
@@ -213,12 +213,12 @@ object AutoTestFlowCoordinator {
         projectsBaseDir: String?,
         report: AutoTestRunReport,
         llmErrorReport: String,
-        onInstallAnyway: () -> Unit,
+        onInstallAnyway: (String?) -> Unit,
         onOpenAiMenu: (String, String, String, Boolean, Boolean) -> Unit
     ) {
         val provider = settings.browserProvider
         val pkgName = ProjectFileUtils.findCommonPackageName(projectDir, appName, emptyList())
-        val intro = "${report.shortHeadline()}\n\nYour app compiled cleanly, so you can send the failed test details to ${provider.shortName} to fix, or install the APK anyway."
+        val intro = "${report.shortHeadline()}\n\nYour app compiled cleanly, so you can send the failed test details to ${provider.shortName} to fix, or install the APK anyway (the test report stays saved under this version in Project Hub so you can view or fix it later)."
 
         activity.runOnUiThread {
             val view = buildScrollableReportView(activity, intro, llmErrorReport)
@@ -253,7 +253,7 @@ object AutoTestFlowCoordinator {
                 }
                 .setNeutralButton("Install Anyway") { dialog, _ ->
                     dialog.dismiss()
-                    onInstallAnyway()
+                    onInstallAnyway(llmErrorReport)
                 }
                 .setNegativeButton(android.R.string.cancel) { dialog, _ ->
                     dialog.dismiss()
