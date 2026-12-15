@@ -152,34 +152,30 @@ This section is for those who want to compile AppCoder from its source code. **I
 
 1. **Clone this repository.**
 2. **Connect your Android smartphone** to your computer.
-3. **Open in Android Studio** (tested with **Android Studio Meerkat 2024.3.2**, **Gradle JDK: JDK 21**).
+3. **Open in Android Studio** (developed with **Android Studio Android Studio Quail 3 2026.1.3**, **Gradle JDK: JDK 21**).
 4. **Run tests or build:**
    - Unit tests: `./gradlew :core:app:testDebugUnitTest`
-   - Release APK (`arm64-v8a`): configure signing and build the `release` variant.
-5. **Troubleshooting:**
-   - **Gradle build fails in Android Studio:** Retry the Gradle sync/build once.
-   - **Generated app build fails during initial phone setup:** Uninstall and reinstall AppCoder to reset the local SDK toolchain cleanly.
 
 ---
 
-## ⚙️ How AppCoder Works (The 4-Phase Pipeline)
+## ⚙️ How AppCoder Works
 
-AppCoder guides you through four focused phases (**Project Hub → Describe → Paste AI Code → Fix Error**) and defaults to a **One-Shot** strategy (generating the whole app in one reply, with optional multi-batching in **⚙ Settings** for very large projects):
+AppCoder guides you through the developing process you just need to describe the app to the best of your abilities and do some copy past steps when using the recommendet approach for free users.
 
 ### 1. Context Gathering 📂
-- **New Apps:** AppCoder creates a standard Android/Gradle Kotlin skeleton project (`compileSdk 34`, `minSdk 21`, `targetSdk 34`) on your phone, including any user-attached images/audio from **🖼 Assets**.
-- **Existing & Imported Apps:** AppCoder scans your project directory (or imported GitHub repo / bundle), skipping build folders and bundling only your actual source files (`.kt`, `.xml`, `.gradle`).
+- **New Apps:** AppCoder creates a standard Android/Gradle Kotlin skeleton project on your phone, including any user-attached images/audio from **🖼 Assets**.
+- **Existing & Imported Apps:** AppCoder also allows you to import github or Appcoder Projects from others and continue developing thoise or modefying them to your liking. This can be helpfull when similar apps already exist open source and you want to make them your own.
 
 ### 2. AI Code Generation 🧠
-- **Chat / Subscription Mode (Default):** AppCoder bundles your prompt, project files, attached assets, and lightweight `===APPCODER_START===` file markers into your clipboard and hands off to your chosen chat app. Guardrails catch wrong-field pastes or accidental prompt echoes before touching any files.
+- **Chat Mode (Default):** AppCoder bundles your prompt, project files, attached assets, and lightweight `===APPCODER_START===` file markers into your clipboard and hands off to your chosen chat app. Guardrails catch wrong-field pastes or accidental prompt echoes before touching any files.
 - **Direct API Mode (Optional):** Sends the context directly using a strict JSON Schema, with automatic downgrade prompts on HTTP 429/503 errors.
 
 ### 3. Code Application, On-Device Build & Auto-Tests 💾
-AppCoder applies the files (full writes, surgical patches, or deletions), optionally injects **Dev Bridge** for crash/Logcat capture, compiles the APK via the local ARM64 Gradle toolchain, and optionally runs generated **JUnit 4 unit tests** automatically before installing.
+AppCoder applies the ai generated code (new files, modefied files or deletions), optionally (you might need to enable that in the settings) injects **Dev Bridge** for crash/Logcat capture which helps find bugs after the app is instaled and tested, compiles the APK, and optionally runs tests to make sure the code does what it is supposed to do as another safty layer to prevent ovious bugs.
 
 ### 4. Install, Fix Loop & Clean Export 🛠️
-- **✅ If build & tests succeed:** AppCoder saves a verified version snapshot (`_v1`, `_v2`, …) only when code actually changed, prompts to install the APK (even over other apps if overlay permission is enabled), and lets you export a clean **Shareable APK** (without Dev Bridge) or an **Editable Project Bundle**.
-- **❌ If the build, tests, or runtime app fail:** Compiler errors, test failures, or Dev Bridge crash logs are routed directly into the **Fix Error** phase so you can send a targeted fix prompt back into your existing AI chat thread (or run API Auto-Fix).
+- **✅ If build succeed:** AppCoder saves a verified version snapshot (`_v1`, `_v2`, …), prompts to install the APK, and lets you export a clean **Shareable APK** (without Dev Bridge) or an **Editable Project Bundle**.
+- **❌ If the build, tests, or runtime app fail:** Compiler errors, test failures, or Dev Bridge crash logs are routed directly into the **Fix Error** phase so you can send a fix-it prompt back into your existing AI chat thread (or it is automatically send to the API model when Auto-Fix is enabled).
 
 ```text
 [ Project Hub ] ──▶ [ Describe App / Voice / Assets ] + [ Project Files ]
